@@ -77,7 +77,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v159';
+const APP_VER='v161';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -1425,10 +1425,19 @@ function forgotDialog(){
     }});
 }
 /* shown when someone arrives from a reset link, and also used as "change password" from inside the app */
+// v161: what Supabase says when it refuses a password, in plain words (leaked-password check is on since 18 Nov)
+function pwErrText(e){ const m=String((e&&e.message)||''), c=String((e&&e.code)||'');
+  if(/timeout/i.test(m)) return 'That took too long — check your connection and tap Save again.';
+  if(/same_password|different from the old|same/i.test(c+' '+m)) return 'That is the password you already have (the temporary one). Choose a new one of your own.';
+  if(/weak_password|pwned|easy to guess|known to be weak|leaked|compromised/i.test(c+' '+m)) return 'This password is too common, so it is not allowed. Avoid your name, the company name, and endings like @123 or 12345. Try three unrelated words with a number, for example Mango7RiverChair.';
+  if(/at least|characters|too short|length/i.test(m)) return 'The password needs at least 8 characters.';
+  if(/session|not authenticated|jwt|expired|missing/i.test(m)) return 'Your sign-in has expired. Close SETU, open it again, sign in with the temporary password, and then choose your new one.';
+  return m||'Could not save the password. Please try again.'; }
 function newPasswordDialog(opts){
   opts=opts||{};
   const m=modal({title:opts.title||'Set a new password', sticky:!opts.cancellable,
     body:'<p class="hint" style="margin-top:0">'+esc(opts.intro||'Choose a password of at least 8 characters. You stay signed in on this device afterwards.')+'</p>'+
+      '<p class="hint" id="np-rules" style="margin:8px 0 0">At least 8 characters. Common passwords are refused — avoid your name, “Setu”, “Confidence” and endings like @123. Three unrelated words with a number work well.</p>'+
       '<div class="grid" style="gap:12px;margin-top:14px"><div><label for="np1">New password</label>'+pwInput('np1')+'</div>'+
       '<div><label for="np2">Type it again</label>'+pwInput('np2')+'</div></div>'+
       '<div id="np-err" style="color:var(--stop);font-size:13px;margin-top:10px"></div>',
@@ -1450,9 +1459,7 @@ function newPasswordDialog(opts){
         }catch(e){
           btn.disabled=false; btn.textContent='Save password';
           const m=(e&&e.message)||'';
-          return err.textContent=/timeout/i.test(m)?'That took too long — check your connection and tap Save again.'
-            :/same/i.test(m)?'That is already your password. Pick a different one.'
-            :(m||'Could not save the password. Please try again.');
+          return err.textContent=pwErrText(e);
         }
         // success: close the dialog and let the app proceed, whatever the follow-ups do
         close(); toast('Password saved.','ok');
@@ -4153,16 +4160,40 @@ function wireOwnChats(v){
 }
 /* ---- v152 (A5): tell a person when a newer SETU has been published (the app can stay open for days on a phone) ---- */
 let verAt=0, verShown=false;
-async function verCheck(){
-  if(verShown||!ME||document.visibilityState!=='visible'||Date.now()-verAt<20*60*1000) return; verAt=Date.now();
+// v160: when a newer version is on the server, SETU stops and asks for one tap on Update, so nobody keeps working on old screens.
+//   Checked when the app opens, whenever it comes back to the front, and every 5 minutes. Never in the middle of typing or recording.
+async function verCheck(force){
+  if(verShown||!ME||document.visibilityState!=='visible'||(force!==true&&Date.now()-verAt<5*60*1000)) return;
+  if(force!==true&&typeof typingInView==='function'&&typingInView()) return;
+  verAt=Date.now();
   try{ const r=await fetch('./sw.js?v='+Date.now(),{cache:'no-store'}); if(!r.ok) return;
-    const m=(await r.text()).match(/setu-shell-v(\d+)/); if(!m||+m[1]<=+APP_VER.slice(1)) return;
-    verShown=true; const b=document.createElement('div'); b.id='ver-bar';
-    b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:calc(86px + env(safe-area-inset-bottom,0px));z-index:97;background:var(--ink);color:#fff;border-radius:999px;padding:8px 10px 8px 16px;display:flex;gap:10px;align-items:center;font-size:13.5px;box-shadow:0 8px 24px -8px rgba(0,0,0,.5);white-space:nowrap';
-    b.innerHTML='<span>A new version of SETU is ready</span><button class="btn sm primary" id="ver-go">Update</button>'; document.body.appendChild(b);
-    $('#ver-go',b).onclick=()=>{ if(REC.on) return toast('Stop the recording first, then update.',''); location.reload(); }; }catch(_){}
+    const m=(await r.text()).match(/setu-shell-v(\d+)/), cur=+APP_VER.slice(1); if(!m) return; const want=+m[1];
+    if(want<=cur){ try{ sessionStorage.removeItem('setu-ver-try'); }catch(_){} return; }
+    let tried=null; try{ tried=JSON.parse(sessionStorage.getItem('setu-ver-try')||'null'); }catch(_){}
+    const stuck=!!(tried&&tried.v===want&&Date.now()-tried.at<10*60*1000);     // Update was just pressed for this version and the old files still came
+    const doUpdate=async()=>{ if(REC.on) return toast('Stop the recording first, then update.','');
+      try{ sessionStorage.setItem('setu-ver-try',JSON.stringify({v:want,at:Date.now()})); }catch(_){}
+      try{ if(window.caches){ const ks=await caches.keys(); await Promise.all(ks.map(k=>caches.delete(k))); } }catch(_){}
+      try{ if(navigator.serviceWorker){ const reg=await navigator.serviceWorker.getRegistration(); if(reg) await reg.update(); } }catch(_){}
+      location.reload(); };
+    verShown=true;
+    if(REC.on){ const b=document.createElement('div'); b.id='ver-bar';
+      b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:calc(86px + env(safe-area-inset-bottom,0px));z-index:97;background:var(--ink);color:#fff;border-radius:999px;padding:8px 10px 8px 16px;display:flex;gap:10px;align-items:center;font-size:13.5px;box-shadow:0 8px 24px -8px rgba(0,0,0,.5);white-space:nowrap';
+      b.innerHTML='<span>A new version of SETU is ready</span><button class="btn sm primary" id="ver-go">Update</button>'; document.body.appendChild(b); $('#ver-go',b).onclick=doUpdate; return; }
+    const g=document.createElement('div'); g.id='ver-gate';
+    g.style.cssText='position:fixed;inset:0;z-index:9999;background:var(--surface);display:flex;align-items:center;justify-content:center;padding:24px';
+    g.innerHTML='<div style="max-width:380px;text-align:center"><div style="font-size:26px;font-weight:800;letter-spacing:.06em;color:var(--indigo)">SETU</div>'+
+      '<h2 style="margin:18px 0 6px">SETU has been updated</h2><p class="hint" style="margin:0 0 18px">Tap Update to get the latest version (v'+want+'). It takes a few seconds. You are on '+esc(APP_VER)+'.</p>'+
+      (stuck?'<p class="hint" id="ver-stuck" style="margin:0 0 14px;color:var(--hold)">The update has not reached this device yet. Try again in a few minutes.</p>':'')+
+      '<button class="btn primary" id="ver-go" style="width:100%">Update</button>'+
+      (stuck?'<button class="btn ghost" id="ver-later" style="width:100%;margin-top:8px">Continue for now</button>':'')+'</div>';
+    document.body.appendChild(g);
+    $('#ver-go',g).onclick=doUpdate;
+    if($('#ver-later',g)) $('#ver-later',g).onclick=()=>{ g.remove(); verShown=false; verAt=Date.now(); };
+  }catch(_){}
 }
-document.addEventListener('visibilitychange',verCheck); setInterval(verCheck,30*60*1000);
+document.addEventListener('visibilitychange',()=>verCheck(true)); setInterval(verCheck,5*60*1000);
+{ const vt=setInterval(()=>{ if(typeof ME!=='undefined'&&ME&&ME.id){ clearInterval(vt); verCheck(true); } },3000); }   // once, as soon as the person is signed in
 /* ---- Org & profiles → Clean up (owner) ---- */
 function viewOwnClean(){
   const K=ownClean, reqs=(DB.profReqs||[]);
