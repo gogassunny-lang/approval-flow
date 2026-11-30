@@ -77,7 +77,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v163';
+const APP_VER='v164';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -1086,7 +1086,7 @@ $('#si-go').onclick=async()=>{
       if(pass.trim()!==pass&&pass.trim()){ tries.push([loginId,pass.trim()]); if(email.includes('@')&&loginId.toLowerCase()!==email) tries.push([email,pass.trim()]); }
       for(const t of tries){ const r=await SB.auth.signInWithPassword({email:t[0],password:t[1]}); if(!r.error){ error=null; break; } }
     }
-    if(error) return siErr(/invalid/i.test(error.message)?'Wrong Employee ID / email or password.':error.message);
+    if(error) return siErr(/invalid/i.test(error.message)?'Wrong Employee ID / email or password. If you were given a temporary password and have already chosen your own, use your own password — the temporary one stops working after that.':error.message);
   } finally { btn.disabled=false }
 };
 /* Sign out that always returns to the login screen, even if the network call
@@ -1100,6 +1100,7 @@ async function doSignOut(){ try{ askReset(); }catch(_){} try{ recStop(); }catch(
 $('#signout').onclick=doSignOut;
 
 async function enter(session){
+  if(session&&session.user&&session.user.email) AUTH_EMAIL=session.user.email;
   showSplash('Signing you in…');
   try{
     ME={id:session.user.id};
@@ -1440,6 +1441,18 @@ function pwErrText(e){ const m=String((e&&e.message)||''), c=String((e&&e.code)|
   if(/at least|characters|too short|length/i.test(m)) return 'The password needs at least 8 characters.';
   if(/session|not authenticated|jwt|expired|missing/i.test(m)) return 'Your sign-in has expired. Close SETU, open it again, sign in with the temporary password, and then choose your new one.';
   return m||'Could not save the password. Please try again.'; }
+/* v164: "Save password" can run out of time on a slow line AFTER the server has already saved it. The person was then told it
+   failed, tried again, and was left not knowing which password is live. So when the answer is unclear we ask the server directly
+   whether this password now opens the account (a plain check that does not touch the session on this device). */
+let AUTH_EMAIL='';
+async function pwSavedCheck(pw){
+  if(!AUTH_EMAIL||!pw) return null;
+  try{ const ac=new AbortController(), t=setTimeout(()=>ac.abort(),12000);
+    const r=await fetch(CONFIG.SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',signal:ac.signal,cache:'no-store',
+      headers:{'apikey':CONFIG.SUPABASE_ANON_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:AUTH_EMAIL,password:pw})});
+    clearTimeout(t); if(r.ok) return true; if(r.status===400||r.status===401) return false; return null;
+  }catch(e){ return null; }
+}
 function newPasswordDialog(opts){
   opts=opts||{};
   const m=modal({title:opts.title||'Set a new password', sticky:!opts.cancellable,
@@ -1464,9 +1477,16 @@ function newPasswordDialog(opts){
             new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),15000)) ]);
           if(res&&res.error) throw res.error;
         }catch(e){
-          btn.disabled=false; btn.textContent='Save password';
-          const m=(e&&e.message)||'';
-          return err.textContent=pwErrText(e);
+          const m=String((e&&e.message)||''), c=String((e&&e.code)||'');
+          let saved=false;
+          if(/timeout|failed to fetch|network|load failed/i.test(m)||/same_password|different from the old/i.test(c+' '+m)){
+            btn.textContent='Checking…'; const k=await pwSavedCheck(a); saved=(k===true);
+            if(!saved){ btn.disabled=false; btn.textContent='Save password';
+              return err.textContent= k===null&&/timeout|failed to fetch|network|load failed/i.test(m)
+                ? 'The connection is too slow to be sure it was saved. Stay on this screen, wait a minute and tap Save again with the SAME password.'
+                : pwErrText(e); }
+          }
+          if(!saved){ btn.disabled=false; btn.textContent='Save password'; return err.textContent=pwErrText(e); }
         }
         // success: close the dialog and let the app proceed, whatever the follow-ups do
         close(); toast('Password saved.','ok');
@@ -8059,6 +8079,7 @@ function garUserDialog(u){
   // falls back to the seeded list), so there's no need to fetch them up front.
   try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k&&k.indexOf('sb-')===0&&/-auth-token$/.test(k)){ showSplash('Signing you in…'); break; } } }catch(e){}
   SB.auth.onAuthStateChange((event,session)=>{
+    if(session&&session.user&&session.user.email) AUTH_EMAIL=session.user.email;
     if(event==='SIGNED_OUT'){ leave(); return }
     if(event==='PASSWORD_RECOVERY'&&session){
       recovering=true;
