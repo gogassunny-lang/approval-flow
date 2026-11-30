@@ -77,7 +77,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v162';
+const APP_VER='v163';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -1078,7 +1078,14 @@ $('#si-go').onclick=async()=>{
     // local guess if the lookup is unavailable.
     let loginId = email.includes('@') ? email : (email.replace(/\s+/g,'') + '@setu.local');
     try{ const {data}=await SB.rpc('auth_login_for',{p_id:email}); if(data) loginId=data; }catch(e){}
-    const {error}=await SB.auth.signInWithPassword({email:loginId,password:pass});
+    let {error}=await SB.auth.signInWithPassword({email:loginId,password:pass});
+    // v163: if the lookup pointed at another account that carries the same email, or the password was pasted with a
+    // space at either end, try once more exactly as typed / without the spaces before saying "wrong".
+    if(error&&/invalid/i.test(error.message)){
+      const tries=[]; if(email.includes('@')&&loginId.toLowerCase()!==email) tries.push([email,pass]);
+      if(pass.trim()!==pass&&pass.trim()){ tries.push([loginId,pass.trim()]); if(email.includes('@')&&loginId.toLowerCase()!==email) tries.push([email,pass.trim()]); }
+      for(const t of tries){ const r=await SB.auth.signInWithPassword({email:t[0],password:t[1]}); if(!r.error){ error=null; break; } }
+    }
     if(error) return siErr(/invalid/i.test(error.message)?'Wrong Employee ID / email or password.':error.message);
   } finally { btn.disabled=false }
 };
