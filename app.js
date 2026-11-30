@@ -77,7 +77,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v161';
+const APP_VER='v162';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2332,7 +2332,7 @@ function viewDetail(id){
     const acc=acctNames(r);
     panel='<div class="card pad" style="border-color:var(--indigo)" id="rc-panel"><h3>Choose the approvers</h3><p class="hint" style="margin-top:5px">Your HOD and Accounts have approved. Add the people who must approve next, in order. <b>Nishant Bhandari</b> is always added after them. You can also add nobody.</p>'+
       '<div id="rc-chain" style="margin-top:10px"></div><div id="rc-find" style="margin-top:8px"></div>'+
-      '<div class="hint" style="margin-top:10px">Then: Nishant Bhandari → Accounts ('+esc(acc)+') pays and attaches the UTR.</div>'+
+      '<div class="hint" style="margin-top:10px">Then: '+(r.f.department==='ALDS'?'Jai Singhal → ':'')+'Nishant Bhandari → Accounts ('+esc(acc)+') pays and attaches the UTR.</div>'+
       '<div id="rc-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div><button class="btn primary" id="rc-go" style="width:100%;margin-top:12px">Send to the approvers</button></div>';
   } else if(mine&&r.chain[r.current]&&r.chain[r.current].kind==='bills'){
     panel='<div class="card pad" style="border-color:var(--indigo)"><h3>Upload the bills</h3><p class="hint" style="margin-top:5px">Your requisition was approved. Attach the bills / receipts; it then goes to the Payment Desk.</p>'+
@@ -2479,10 +2479,10 @@ function wireDetail(v){
     $('#k-done',v).onclick=()=>close('done'); $('#k-cant',v).onclick=()=>close('cannot');
   }
   if($('#rc-go',v)){ const ch=reqChainPick[r.id]||(reqChainPick[r.id]=[]);
-    const repaintC=()=>{ const c=$('#rc-chain',v); if(!c) return; c.innerHTML=ch.length?chainChips(ch,true):'<p class="hint" style="margin:0">Nobody added. It will go straight to Nishant Bhandari.</p>'; if(ch.length) wireChainChips(c,ch,repaintC); };
+    const repaintC=()=>{ const c=$('#rc-chain',v); if(!c) return; c.innerHTML=ch.length?chainChips(ch,true):'<p class="hint" style="margin:0">Nobody added. It will go straight to '+(r.f.department==='ALDS'?'Jai Singhal, then ':'')+'Nishant Bhandari.</p>'; if(ch.length) wireChainChips(c,ch,repaintC); };
     const nbId=(DB.users.find(u=>u.active&&/^nishant\s+bhandari$/i.test(u.name))||{}).id;
     personPicker($('#rc-find',v),{placeholder:'Add an approver — name, employee ID or department',exclude:()=>ch.concat([ME.id]).concat(nbId?[nbId]:[]),onPick:id=>{ ch.push(id); repaintC(); }}); repaintC();
-    $('#rc-go',v).onclick=()=>confirmPin('send '+r.ref+' to '+(ch.length?ch.length+' approver'+(ch.length===1?'':'s')+' and ':'')+'Nishant Bhandari',async pin=>{
+    $('#rc-go',v).onclick=()=>confirmPin('send '+r.ref+' to '+(ch.length?ch.length+' approver'+(ch.length===1?'':'s')+' and ':'')+(r.f.department==='ALDS'?'Jai Singhal and ':'')+'Nishant Bhandari',async pin=>{
       try{ await rpc('req_chain_set',{p_request:r.id,p_users:ch.slice(),p_pin:pin}); delete reqChainPick[r.id]; await load(['legacy','notif']); toast('Sent to the approvers.','ok'); go({name:'detail',id:r.id}); }
       catch(e){ $('#rc-err',v).textContent=(e&&e.message||'Could not send.').replace(/^.*?: /,''); throw e; } }); }
   if($('#bl-go',v)){ const bf=reqBillFiles[r.id]||(reqBillFiles[r.id]=[]); uploader($('#bl-files',v),bf,{mode:'support',label:'Attach the bills'});
@@ -7469,7 +7469,7 @@ function reqFactsHTML(r){
       row('Sign',esc(f.name||raiser.name)+' <span class="hint">· signed on raising</span>')+row('Date',esc(fmtDT(r.createdAt)))+'</dl>'+
     '<div class="sep"></div><div class="hint" style="margin-bottom:5px">Purpose</div><div style="white-space:pre-wrap">'+esc(f.purpose||f.title||'—')+'</div>'+
     '<div class="sep"></div><h3 style="font-size:15px">Approval</h3><dl class="kv" style="margin-top:8px">'+
-      (reqV2(r)?row('Ledger balance',f.ledger?'<b class="num">'+esc(money(f.ledger.balance))+' '+(f.ledger.drcr==='dr'?'Dr':'Cr')+'</b><div class="hint">'+esc(f.ledger.by_name||'')+(f.ledger.at?' · '+esc(fmtDT(ts(f.ledger.at))):'')+'</div>':'<span class="hint">At the first Accounts approval</span>')+
+      (reqV2(r)?row('Ledger balance',f.ledger?'<b class="num">'+esc(money(f.ledger.balance))+' — '+(f.ledger.drcr==='dr'?'Debit':'Credit')+'</b><div class="hint">'+esc(f.ledger.by_name||'')+(f.ledger.at?' · '+esc(fmtDT(ts(f.ledger.at))):'')+'</div>':'<span class="hint">At the first Accounts approval</span>')+
         row('Payment',ap?'<b>Done</b> — UTR attached<div class="hint">'+esc(ap.by_name||'')+(ap.at?' · '+esc(fmtDT(ts(ap.at))):'')+'</div>':(f.acct_hold?'<span style="color:var(--hold)">On hold — '+esc(f.acct_hold.reason||'')+'</span>':'<span class="hint">'+(r.acctPending?'With Accounts':'After all approvals')+'</span>'))+
         (ap&&ap.files&&ap.files.length?row('Payment UTR',ap.files.map((x,i)=>'<button class="btn sm" data-apf="'+i+'" style="margin:0 6px 4px 0">📎 '+esc(x.name)+'</button>').join('')):''):
       row('Approved for amount',ap?'<b class="num">'+esc(money(ap.amount))+'</b><div class="hint">'+esc(numToWordsIN(ap.amount))+'</div>':'<span class="hint">'+(r.acctPending?'With Accounts':'After all approvals')+'</span>')+
@@ -7480,7 +7480,7 @@ function reqFactsHTML(r){
     '<table class="cards" style="margin-top:10px"><thead><tr><th>Approving authority</th><th>Designation</th><th>Date</th></tr></thead><tbody>'+
       reqApproverRows(r).map(x=>'<tr><td><b>'+esc(x.name)+'</b><div class="hint">'+esc(x.state)+'</div></td><td class="meta">'+esc(x.role||'—')+'</td><td class="meta">'+esc(x.date||'—')+'</td></tr>').join('')+'</tbody></table>'+
     (r.chainLocked&&!reqV2(r)?'<div class="hint" style="margin-top:8px">🔒 Approvers fixed by the super admin</div>':'')+
-    (reqV2(r)?'<div class="hint" style="margin-top:8px">Route: HOD → Accounts → approvers chosen by the raiser → Nishant Bhandari → Accounts ('+esc(acctNames(r))+').</div>':reqManageHTML(r))+
+    (reqV2(r)?'<div class="hint" style="margin-top:8px">Route: HOD → Accounts → approvers chosen by the raiser → '+(r.f.department==='ALDS'?'Jai Singhal → ':'')+'Nishant Bhandari → Accounts ('+esc(acctNames(r))+').</div>':reqManageHTML(r))+
     '<button class="btn sm" id="d-slip" style="width:100%;margin-top:12px">🖨 Print / Download slip</button>'+
     (ME.owner?'<div class="sep"></div><button class="btn ghost sm" id="d-purge" style="color:var(--stop);padding:0">Delete this request (owner only)</button>':'')+'</div>';
 }
@@ -7488,7 +7488,7 @@ function reqFactsHTML(r){
 function reqAcctPanelHTML(r){
   if(reqV2(r)){ const hold=r.f.acct_hold, lg=r.f.ledger;
     if(!CAN_ACCT(r)) return '<div class="card pad" id="ra2-info"><h3>With Accounts — '+esc(acctNames(r))+'</h3><p class="hint" style="margin-top:6px">Every approver has signed. Accounts pays, attaches the payment UTR image and approves; then it is complete.</p>'+(hold?'<div class="banner hold" style="margin-top:10px"><div><b>On hold</b> — '+esc(hold.reason||'')+'<div class="hint">'+esc(hold.by_name||'')+(hold.at?' · '+esc(fmtDT(ts(hold.at))):'')+'</div></div></div>':'')+'</div>';
-    return '<div class="card pad" style="border-color:var(--indigo)" id="ra2-panel"><h3>Accounts — second approval</h3><p class="hint" style="margin-top:5px">Requested '+esc(money(r.f.amount))+' for '+esc(r.f.payee_name||'')+(r.f.payee_code?' ('+esc(r.f.payee_code)+')':'')+'.'+(lg?' Ledger balance '+esc(money(lg.balance))+' '+(lg.drcr==='dr'?'Dr':'Cr')+'.':'')+' Hold it with a reason, or attach the payment UTR image and approve.</p>'+
+    return '<div class="card pad" style="border-color:var(--indigo)" id="ra2-panel"><h3>Accounts — second approval</h3><p class="hint" style="margin-top:5px">Requested '+esc(money(r.f.amount))+' for '+esc(r.f.payee_name||'')+(r.f.payee_code?' ('+esc(r.f.payee_code)+')':'')+'.'+(lg?' Ledger balance '+esc(money(lg.balance))+' — '+(lg.drcr==='dr'?'Debit':'Credit')+'.':'')+' Hold it with a reason, or attach the payment UTR image and approve.</p>'+
       (hold?'<div class="banner hold" style="margin-top:10px"><div><b>On hold</b> — '+esc(hold.reason||'')+'<div class="hint">You can approve it when the payment is made.</div></div></div>':'')+
       '<div style="margin-top:12px"><label>Payment UTR image <span style="color:var(--stop)">*</span> <span class="hint" style="font-weight:400">needed to approve</span></label><div id="ra2-files"></div></div>'+
       '<div style="margin-top:12px"><label for="ra2-why">Hold reason <span class="hint" style="font-weight:400">needed to hold</span></label><input id="ra2-why" type="text" maxlength="300" value="'+esc(hold?hold.reason||'':'')+'"></div>'+
@@ -7541,7 +7541,7 @@ function reqSlipHTML(r){
     '<h1>Requisition Slip</h1><div class="ref">Confidence Petroleum India Ltd · '+esc(r.ref)+' · SETU</div>'+
     line('NAME :',esc(f.name||raiser.name))+line('DESIGNATION :',esc(f.designation||raiser.role||''))+
     '<div style="display:flex;gap:16px">'+line('Rupees :',esc(money(f.amount)))+'</div>'+line('In Words',esc(numToWordsIN(f.amount)))+
-    (f.work?line('Type of work :',esc(f.work)):'')+(f.route==='v2'?line('Payee :',esc((f.payee_name||'')+(f.payee_code?' ('+f.payee_code+')':'')+(f.payee_designation?' — '+f.payee_designation:'')))+line('Department :',esc((f.department||'')+(f.division?' · '+f.division:'')))+(f.ledger?line('Ledger balance :',esc(money(f.ledger.balance))+' '+(f.ledger.drcr==='dr'?'Dr':'Cr')):''):'')+line('Purpose :',esc(f.purpose||f.title||''))+
+    (f.work?line('Type of work :',esc(f.work)):'')+(f.route==='v2'?line('Payee :',esc((f.payee_name||'')+(f.payee_code?' ('+f.payee_code+')':'')+(f.payee_designation?' — '+f.payee_designation:'')))+line('Department :',esc((f.department||'')+(f.division?' · '+f.division:'')))+(f.ledger?line('Ledger balance :',esc(money(f.ledger.balance))+' — <b>'+(f.ledger.drcr==='dr'?'Debit':'Credit')+'</b>'):''):(f.department||f.unit||raiser.dept?line('Department :',esc(f.department||f.unit||raiser.dept||'')):''))+line('Purpose :',esc(f.purpose||f.title||''))+
     '<div style="display:flex;gap:24px">'+line('Sign.',esc(f.name||raiser.name)+' (signed in SETU)')+line('Date :',esc(fmtDT(r.createdAt)))+'</div>'+
     '<h2>APPROVAL</h2>'+line('Approved for Amount',ap.amount?esc(money(ap.amount))+' — '+esc(numToWordsIN(ap.amount)):'')+
     line('Method of disbursement :',f.route==='v2'?(ap.amount?'Bank — payment UTR attached':''):ap.method?(ap.method==='cheque'?'Cheque':'Cash'):'Cash / Cheque')+
@@ -7600,7 +7600,7 @@ function viewReq(){
       '<div style="margin-top:12px"><label for="rq-acct">Accounts <span style="color:var(--stop)">*</span></label>'+
         (d.unit==='ALDS'?'<div class="banner" id="rq-aldsacct" style="margin:4px 0 0"><div>'+(d.division?'<b>'+esc(REQ_ALDS_ACCT[d.division])+'</b><div class="hint">Set for ALDS '+esc(d.division)+'. Any one of them acts.</div>':'<span class="hint">Choose the division; the ALDS accounts team comes by itself.</span>')+'</div></div>'
           :acctPickHTML('rq-acct',d.acctUsers||[],ME.id)+'<div class="hint" style="margin-top:4px">The accounts person for this requisition.</div>')+'</div>'+
-      '<div class="banner" style="margin-top:12px"><div><b>The route</b><div class="hint">Your HOD approves → Accounts enters the ledger balance → '+(fx?'the approvers fixed for “'+esc(fx.work)+'” ('+fx.chain.map(id=>esc(user(id).name)).join(' → ')+')':'it comes back to you to choose the approvers')+' → <b>Nishant Bhandari</b> → Accounts pays and attaches the UTR.</div></div></div>')+
+      '<div class="banner" style="margin-top:12px"><div><b>The route</b><div class="hint">Your HOD approves → Accounts enters the ledger balance → '+(fx?'the approvers fixed for “'+esc(fx.work)+'” ('+fx.chain.map(id=>esc(user(id).name)).join(' → ')+')':'it comes back to you to choose the approvers')+' → '+(d.unit==='ALDS'?'<b>Jai Singhal</b> → ':'')+'<b>Nishant Bhandari</b> → Accounts pays and attaches the UTR.</div></div></div>')+
       '<div id="rq-err" style="color:var(--stop);font-size:13px;margin-top:10px"></div>'+
       '<div class="row" style="gap:8px;margin-top:12px"><button class="btn" id="rq-clear">Clear</button><button class="btn primary" id="rq-send" style="margin-left:auto">Send requisition</button></div></div>';
   } else {
