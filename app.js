@@ -77,7 +77,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v165';
+const APP_VER='v166';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -1101,6 +1101,7 @@ $('#signout').onclick=doSignOut;
 
 async function enter(session){
   if(session&&session.user&&session.user.email) AUTH_EMAIL=session.user.email;
+  DB.views=null; DB.viewsOff=false; afView='';
   showSplash('Signing you in…');
   try{
     ME={id:session.user.id};
@@ -1812,8 +1813,8 @@ function renderRoute(v){
     case 'org': v.innerHTML=viewOrg(); wireOrg(v); break;
     case 'find': v.innerHTML=viewFind(); wireFind(v); break;
     case 'person': v.innerHTML=viewPerson(ROUTE.id); wirePerson(v); break;
-    case 'all': v.innerHTML=viewAll()+flowSection('all'); wireList(v); wireFlowRows(v);
-      head(ME.admin||ME.seeAll?'All requests':'Requests I can see',ME.admin||ME.seeAll?'You can see every chain in the system':'Only chains you raised, approve, or were given a task in'); break;
+    case 'all': v.innerHTML=viewAll(); wireAll(v);
+      head(ME.admin||ME.seeAll?'All requests':'Requests I can see',ME.admin||ME.seeAll?'One list for every file in the system: custom chains, PO / WO flows and requisitions':'One list for every file you raised, approve, or are on'); break;
     case 'report': v.innerHTML=viewReport(); wireReport(v); head('Reports','Filter the record and download it'); break;
     case 'usage': ensureUsage(); v.innerHTML=viewUsage(); wireUsage(v); break;
     case 'overview': ensureUsage(); v.innerHTML=viewOverview(); wireOverview(v); break;
@@ -1865,7 +1866,7 @@ function viewDash(){
     stat(DB.wtReady?'My tasks':'Tasks given to me',tk.length+wtBadge(),(tk.length+wtBadge())?(DB.wtReady?'To do, or waiting for your rating':'Close these to unblock a manager'):'No task assigned to you','var(--cyan)','tasks')+
     stat('Needs my input',st.length+flowTagged().length,(st.length+flowTagged().length)?'Someone asked or tagged you':'Nothing sent back to you','var(--hold)','stuck')+
     stat('Open beyond 7 days',aged,'Out of '+open.length+' open requests',aged?'var(--stop)':'var(--seal)','all')+'</div>'+
-  flowDashCard()+
+  afDashHTML()+flowDashCard()+
   flowSection('tagged')+legacyAwaitingSection()+flowSection('awaiting')+
   (q.length||st.length
     ?'<div class="grid g2" style="margin-top:14px;align-items:start">'+
@@ -2245,36 +2246,185 @@ const istDay=t=>t?new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata
 // shared month/date filter used by BOTH engines on the All requests page
 const dateMatch=createdAt=>{ if(allF.date) return istDay(createdAt)===allF.date;
   if(allF.month) return istDay(createdAt).slice(0,7)===allF.month; return true; };
-function viewAll(){
-  const base=visible();
-  let l=base.slice().sort((a,b)=>b.createdAt-a.createdAt);
-  if(allF.status) l=l.filter(r=>r.status===allF.status); if(allF.type) l=l.filter(r=>r.type===allF.type);
-  l=l.filter(r=>dateMatch(r.createdAt));
-  if(allF.pendWith) l=l.filter(r=>r.status==='In Progress'&&r.chain[r.current]&&r.chain[r.current].userId===allF.pendWith);
-  if(allF.q){const q=allF.q.toLowerCase();l=l.filter(r=>(docTitle(r)+' '+r.ref+' '+user(r.requesterId).name+' '+(r.f.remarks||'')).toLowerCase().includes(q))}
-  // tell apart "no legacy requests at all" from "none match the filter" — the
-  // ALDS PO/WO flows render in their own section just below this one.
-  const empty = base.length===0
-    ? '<div class="card"><div class="empty"><h3>No custom-chain requests</h3><p class="hint">These filters cover REQ-I / REQ-W custom-chain requests. ALDS PO / WO flows are shown below and have their own filter.</p></div></div>'
-    : '<div class="card"><div class="empty"><h3>Nothing matches that</h3></div></div>';
-  const pendIds=[...new Set(base.filter(r=>r.status==='In Progress'&&r.chain[r.current]).map(r=>r.chain[r.current].userId))].sort((a,b)=>user(a).name.localeCompare(user(b).name));
-  if(allF.pendWith&&pendIds.indexOf(allF.pendWith)<0) allF.pendWith='';
-  const anyF=allF.q||allF.status||allF.type||allF.month||allF.date||allF.pendWith;
-  return '<div class="card pad" style="margin-bottom:16px"><div class="row filters-row" style="flex-wrap:wrap;gap:12px"><div style="flex:1;min-width:220px"><input id="a-q" type="text" placeholder="Search any number (FLOW-, PO/WO no. e.g. 001), site, vendor, requester or remark" value="'+esc(allF.q)+'"></div>'+
-    '<select id="a-ty" style="width:auto"><option value="">Both types</option><option value="indent" '+(allF.type==='indent'?'selected':'')+'>Indent</option><option value="workorder" '+(allF.type==='workorder'?'selected':'')+'>Work order</option></select>'+
-    '<select id="a-st" style="width:auto"><option value="">Every status</option>'+['In Progress','Info Requested','Approved','Rejected'].map(s=>'<option '+(allF.status===s?'selected':'')+'>'+s+'</option>').join('')+'</select>'+
-    '<input id="a-mo" type="month" title="Filter by month raised" value="'+esc(allF.month)+'" style="width:auto">'+
-    '<input id="a-dt" type="date" title="Filter by exact date raised" value="'+esc(allF.date)+'" style="width:auto">'+
-    (pendIds.length?'<select id="a-pw" title="Legacy: who it is pending with now" style="width:auto"><option value="">Pending with (anyone)</option>'+pendIds.map(id=>'<option value="'+id+'" '+(allF.pendWith===id?'selected':'')+'>'+esc(user(id).name)+'</option>').join('')+'</select>':'')+
-    (anyF?'<button class="btn ghost sm" id="a-clear">Clear filters</button>':'')+'</div></div>'+
-    (l.length?'<div class="card">'+rowsHTML(l)+'</div>':empty);
+/* ============================================================
+   v166 (138): All requests — ONE list (custom chains, PO / WO flows, requisitions), every filter, saved views.
+   The filters only narrow what the database already let this person load; a saved view holds filter choices, never files.
+   ============================================================ */
+const AF0=()=>({q:'',kind:'',status:'',dept:'',stage:'',who:'',from:'',to:'',dec:'',vendor:'',by:'',amin:'',amax:'',pay:'',wait:'',decBy:'',held:false,amend:false,xc:false,paidGoods:false,goodsPay:false});
+let AF=AF0(), afMore=false, afLimit=150, afView='', afLoadedFor='', afViewsBusy=false;
+const AF_KIND=[['','All'],['po','PO'],['wo','WO'],['indent','Indent'],['req','Requisition']];
+const AF_STATUS=[['progress','In progress'],['info','More details needed'],['hold','On hold'],['done','Completed / approved'],['rejected','Rejected'],['cancelled','Cancelled']];
+const AF_DEC=[['approved','Approved'],['cond','Approved with a condition'],['info','Asked for more details'],['rejected','Rejected'],['hold','Put on hold']];
+const AF_PAY=[['advance','Advance'],['credit','Credit'],['multiple','Multiple payment advice']];
+const AF_WAIT=[['2','More than 2 days'],['5','More than 5 days'],['10','More than 10 days']];
+const AF_TICK=[['held','Held by the raiser / on hold'],['amend','Has an amendment'],['xc','Cross-check or tag open'],['paidGoods','Paid, GRN / SRN pending'],['goodsPay','GRN / SRN done, payment pending']];
+const AF_FLOWONLY={pay:1,paidGoods:1,goodsPay:1};                     // these mean something only on PO / WO flows
+const afOff=k=>!!AF_FLOWONLY[k]&&(AF.kind==='indent'||AF.kind==='req');
+const afKeep=()=>{ try{ localStorage.setItem('setu-af-'+ME.id,JSON.stringify(AF)); }catch(_){} };
+const afRestore=()=>{ if(afLoadedFor===ME.id) return; afLoadedFor=ME.id; try{ const j=JSON.parse(localStorage.getItem('setu-af-'+ME.id)||'null'); if(j&&typeof j==='object') AF=Object.assign(AF0(),afClean(j)); }catch(_){} };
+function afClean(j){ const b=AF0(), o={}; Object.keys(b).forEach(k=>{ if(j[k]==null) return; o[k]=typeof b[k]==='boolean'?!!j[k]:String(j[k]).slice(0,120); }); return o; }
+const afSet=o=>{ const b=AF0(), out={}; Object.keys(b).forEach(k=>{ if(o[k]&&o[k]!==b[k]) out[k]=o[k]; }); return out; };   // only what is switched on
+const afDeptOf=(dep,div)=>{ dep=String(dep||'').trim(); div=String(div||'').trim(); if(!dep&&!div) return ''; if(!dep||dep==='ALDS') return 'ALDS'+(div?' · '+div:''); return dep+(div&&div!==dep?' · '+div:''); };
+function afItems(){
+  const out=[], am=(DB.amends||[]);
+  visible().forEach(r=>{ const f=r.f||{}, open=r.status==='In Progress'||r.status==='Info Requested', kind=r.type==='requisition'?'req':r.type==='indent'?'indent':'wo';
+    const dept=kind==='req'?afDeptOf(f.department||f.unit,f.division):(f.category?afDeptOf(['O&M','Project','Retail'].indexOf(f.category)>-1?'ALDS':f.category,['O&M','Project','Retail'].indexOf(f.category)>-1?f.category:''):'');
+    const hold=kind==='req'&&f.acct_hold&&open?f.acct_hold:null, h=open?holder(r):null;
+    let holders=[]; if(open){ if(kind==='req'&&r.acctPending) holders=(r.acctUsers||[]).slice(); else if(r.status==='Info Requested'){ if(h&&h.id) holders=[h.id]; } else { const s=r.chain[r.current]; if(s) holders=[s.userId].concat(s.status==='pending'?(s.altUsers||[]):[]); } }
+    let last=r.createdAt; r.chain.forEach(s=>{ if(s&&s.actedAt&&s.actedAt>last) last=s.actedAt; });
+    const dec=[]; r.chain.forEach(s=>{ if(!s) return; if(s.status==='approved'&&!s.systemApproved) dec.push({k:'approved',by:s.userId}); else if(s.status==='conditional') dec.push({k:'cond',by:s.userId}); else if(s.status==='rejected') dec.push({k:'rejected',by:s.userId}); else if(s.status==='info') dec.push({k:'info',by:s.userId}); });
+    if(r.status==='Info Requested'){ const a=legacyAskerId(r); if(a&&!dec.some(d=>d.k==='info'&&d.by===a)) dec.push({k:'info',by:a}); }
+    if(hold) dec.push({k:'hold',by:hold.by||null,byName:hold.by_name||''});
+    const amount=kind==='req'?Number(f.amount):kind==='wo'?Number(f.amountPost):NaN, vendor=String(f.vendorName||f.payee_name||'').trim();
+    out.push({src:'legacy',id:r.id,kind,title:docTitle(r),ref:r.ref,kindLabel:typeLabel(r),dept,createdAt:r.createdAt,by:r.requesterId,
+      status:hold?'hold':r.status==='In Progress'?'progress':r.status==='Info Requested'?'info':r.status==='Approved'?'done':'rejected',
+      stages:open?[kind==='req'&&r.acctPending?'Accounts':'Approval']:[],holders,amount:isFinite(amount)&&amount>0?amount:null,vendor,pay:null,wait:open?daysBetween(last,Date.now()):0,dec,
+      held:!!hold,amend:!!r.amendId||am.some(m=>m.engine==='legacy'&&m.requestId===r.id),xc:open&&(r.status==='Info Requested'||r.chain.some(s=>s&&s.isDetour&&(s.status==='waiting'||s.status==='pending'))),paidGoods:false,goodsPay:false,
+      where:stepLabel(r),tag:hold?'<span class="tag t-hold">On hold</span>':tagFor(r),text:[docTitle(r),r.ref,user(r.requesterId).name,dept,vendor,f.remarks,f.purpose,f.indentNo,f.orderNo,f.siteName,f.projectName,f.payee_code,f.work].filter(Boolean).join(' ').toLowerCase()});
+  });
+  SETU_FLOWS().forEach(f=>{ const F=f.fields||{}, live=flowLives(f), run=f.status==='running', dept=afDeptOf(f.department,f.division);
+    const stages=[...new Set(live.map(s=>s.stage).filter(Boolean))], holders=[...new Set(live.reduce((a,s)=>a.concat(s.actors),[]))];
+    const dec=[]; f.steps.forEach(s=>{ if(s.status==='done'&&s.actedBy&&!s.systemApproved){ if(s.dataVal&&s.dataVal.condition) dec.push({k:'cond',by:s.actedBy}); else if(s.action==='approve') dec.push({k:'approved',by:s.actedBy}); }
+      if((s.infoRequested||s.infoAt)&&s.infoBy) dec.push({k:'info',by:s.infoBy}); if(s.onHold) dec.push({k:'hold',by:s.holdBy||null}); });
+    if(f.held) dec.push({k:'hold',by:f.heldBy||null});
+    (f.audit||[]).forEach(a=>{ if(/^Rejected/i.test(a.action||'')) dec.push({k:'rejected',by:null,byName:a.actorName||''}); });
+    const pay=f.steps.filter(s=>/^pay\d*$/.test(s.branch||'')), goods=f.steps.filter(s=>s.branch==='goods'), allDone=L=>L.length>0&&L.every(s=>s.status==='done'||s.status==='skipped');
+    const amount=Number(F.amountPost||F.amount), vendor=String(F.vendorName||'').trim(), held=flowHeld(f)||live.some(s=>s.onHold), info=live.some(s=>s.infoRequested);
+    const extra=Object.keys(F).map(k=>F[k]).filter(v=>typeof v==='string'||typeof v==='number').join(' '), who=holders.map(id=>user(id).name);
+    out.push({src:'flow',id:f.id,kind:f.head==='PO'?'po':'wo',title:flowRemark(f)?remarkShort(flowRemark(f)):(f.title||f.ref),ref:f.ref,kindLabel:flowHeadLabelF(f),dept,createdAt:f.createdAt,by:f.requesterId,
+      status:f.status==='completed'?'done':f.status==='cancelled'?'cancelled':held?'hold':info?'info':'progress',
+      stages:run?stages:[],holders:run?holders:[],amount:isFinite(amount)&&amount>0?amount:null,vendor,pay:f.paGate&&(f.paTerms||f.paType)?{terms:f.paTerms,type:f.paType}:null,wait:run?flowWaitDays(f):0,dec,
+      held:run&&held,amend:!!f.amendId||am.some(m=>m.engine==='flow'&&m.requestId===f.id),xc:run&&(info||f.steps.some(s=>s.isDetour&&(s.status==='pending'||s.status==='waiting'))),
+      paidGoods:run&&allDone(pay)&&goods.length>0&&!allDone(goods),goodsPay:run&&allDone(goods)&&pay.length>0&&!allDone(pay),
+      where:flowWhere(f)+(who.length?' — with '+who.slice(0,3).join(', ')+(who.length>3?' +'+(who.length-3):''):''),sub:f.title||'',
+      tag:flowStatusTag(f)+(flowActionableByMe(f)?'<div class="hint" style="color:var(--indigo)">Your turn</div>':flowTaggedToMe(f)?'<div class="hint tag-me">Your input needed</div>':''),
+      text:[f.ref,f.title,flowRemark(f),user(f.requesterId).name,dept,flowHeadLabelF(f),extra].filter(Boolean).join(' ').toLowerCase()});
+  });
+  return out.sort((a,b)=>b.createdAt-a.createdAt);
 }
-document.addEventListener('input',e=>{if(e.target.id==='a-q'){allF.q=e.target.value;const p=e.target.selectionStart;render();const n=$('#a-q');if(n){n.focus();n.setSelectionRange(p,p)}}});
-document.addEventListener('change',e=>{if(e.target.id==='a-st'){allF.status=e.target.value;render()} if(e.target.id==='a-ty'){allF.type=e.target.value;render()}
-  if(e.target.id==='a-mo'){allF.month=e.target.value;if(allF.month)allF.date='';render()}
-  if(e.target.id==='a-dt'){allF.date=e.target.value;if(allF.date)allF.month='';render()}
-  if(e.target.id==='a-pw'){allF.pendWith=e.target.value;render()}});
-document.addEventListener('click',e=>{if(e.target.id==='a-clear'){allF={q:'',status:'',type:'',month:'',date:'',pendWith:''};render()}});
+// does one item pass a set of filters? (skip = leave one filter out, to count the choices of that filter)
+function afPass(it,F){
+  if(F.kind&&it.kind!==F.kind) return false;
+  if(F.status&&it.status!==F.status) return false;
+  if(F.dept&&it.dept!==F.dept) return false;
+  if(F.stage&&it.stages.indexOf(F.stage)<0) return false;
+  if(F.who&&it.holders.indexOf(F.who)<0) return false;
+  if(F.from||F.to){ const d=istDay(it.createdAt); if(F.from&&d<F.from) return false; if(F.to&&d>F.to) return false; }
+  if(F.dec||F.decBy){ const nm=F.decBy?user(F.decBy).name:''; if(!it.dec.some(d=>(!F.dec||d.k===F.dec)&&(!F.decBy||d.by===F.decBy||(!d.by&&d.byName&&d.byName===nm)))) return false; }
+  if(F.vendor&&it.vendor.toLowerCase()!==F.vendor.toLowerCase()) return false;
+  if(F.by&&it.by!==F.by) return false;
+  if(F.amin!==''&&F.amin!=null&&!isNaN(Number(F.amin))&&(it.amount==null||it.amount<Number(F.amin))) return false;
+  if(F.amax!==''&&F.amax!=null&&!isNaN(Number(F.amax))&&(it.amount==null||it.amount>Number(F.amax))) return false;
+  const fo=k=>!!AF_FLOWONLY[k]&&(F.kind==='indent'||F.kind==='req');
+  if(F.pay&&!fo('pay')){ if(!it.pay) return false; if(F.pay==='multiple'?it.pay.type!=='multiple':it.pay.terms!==F.pay) return false; }
+  if(F.wait&&!(it.wait>Number(F.wait))) return false;
+  if(F.held&&!it.held) return false; if(F.amend&&!it.amend) return false; if(F.xc&&!it.xc) return false;
+  if(F.paidGoods&&!fo('paidGoods')&&!it.paidGoods) return false; if(F.goodsPay&&!fo('goodsPay')&&!it.goodsPay) return false;
+  if(F.q){ const q=String(F.q).trim().toLowerCase(); if(q&&it.text.indexOf(q)<0) return false; }
+  return true;
+}
+const afList=(F,items)=>(items||afItems()).filter(it=>afPass(it,F||AF));
+// the chips under the filters: [key, text]
+function afChips(F){ const c=[], lab=(L,v)=>{ const x=L.find(y=>y[0]===v); return x?x[1]:v; };
+  if(F.q) c.push(['q','“'+F.q+'”']); if(F.kind) c.push(['kind',lab(AF_KIND,F.kind)]); if(F.status) c.push(['status',lab(AF_STATUS,F.status)]); if(F.dept) c.push(['dept',F.dept]); if(F.stage) c.push(['stage','Stage: '+F.stage]);
+  if(F.who) c.push(['who','With '+user(F.who).name]);
+  if(F.from||F.to) c.push(['dates',F.from&&F.to?(F.from===F.to?dOn(F.from):dOn(F.from)+' to '+dOn(F.to)):F.from?'From '+dOn(F.from):'Up to '+dOn(F.to)]);
+  if(F.dec) c.push(['dec',lab(AF_DEC,F.dec)]); if(F.decBy) c.push(['decBy','Decision by '+user(F.decBy).name]); if(F.vendor) c.push(['vendor','Vendor: '+F.vendor]); if(F.by) c.push(['by','Raised by '+user(F.by).name]);
+  if(F.amin!==''||F.amax!=='') c.push(['amt',F.amin!==''&&F.amax!==''?money(F.amin)+' to '+money(F.amax):F.amin!==''?'Above '+money(F.amin):'Up to '+money(F.amax)]);
+  if(F.pay) c.push(['pay',lab(AF_PAY,F.pay)]); if(F.wait) c.push(['wait','On the desk more than '+F.wait+' days']);
+  AF_TICK.forEach(t=>{ if(F[t[0]]) c.push([t[0],t[1]]); });
+  return c; }
+function afRowsHTML(L){ return L.map(it=>'<button type="button" class="filerow af-row" data-afgo="'+it.src+':'+it.id+'" style="width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);border-radius:0;cursor:pointer;padding:12px 16px;align-items:flex-start">'+
+    '<div style="min-width:0;flex:1"><b>'+esc(it.title)+'</b>'+
+    '<div class="hint">'+esc(it.ref)+' · '+esc(it.kindLabel)+(it.dept?' · '+esc(it.dept):'')+(it.amount!=null?' · '+esc(money(it.amount)):'')+(it.vendor?' · '+esc(it.vendor):'')+'</div>'+
+    '<div class="hint">'+(it.sub?esc(it.sub)+' · ':'')+'Raised '+esc(fmtD(it.createdAt))+' by '+esc(user(it.by).name)+'</div>'+
+    '<div class="hint">'+esc(it.where)+(it.wait>0&&(it.status==='progress'||it.status==='info'||it.status==='hold')?' · on this desk '+it.wait+' day'+(it.wait===1?'':'s'):'')+'</div></div>'+
+    '<div style="text-align:right;flex:none">'+it.tag+'</div></button>').join(''); }
+function afResultsHTML(items){ const L=afList(AF,items), n=items.length;
+  return '<div class="row" style="padding:14px 18px;gap:8px;flex-wrap:wrap"><h3 style="flex:1;margin:0">Results</h3><span class="tag t-prog" id="af-count">'+L.length+' of '+n+'</span></div>'+
+    (L.length?afRowsHTML(L.slice(0,afLimit))+(L.length>afLimit?'<div class="row" style="padding:12px 16px;border-top:1px solid var(--line)"><span class="hint" style="flex:1">Showing the first '+afLimit+' of '+L.length+'. Narrow the filters, or</span><button class="btn sm" id="af-moreRows">Show more</button></div>':'')
+      :'<div class="empty" style="padding:26px 16px"><h3>'+(n?'Nothing matches these filters':'Nothing to show yet')+'</h3><p class="hint">'+(n?'Take one filter off, or tap Clear all.':'Files you raise, approve or are tagged on are listed here.')+'</p></div>'); }
+function afChipsHTML(){ const c=afChips(AF);
+  return c.length?'<span class="hint" style="margin:0">Showing:</span>'+c.map(x=>'<span class="tag t-prog" style="display:inline-flex;gap:6px;align-items:center">'+esc(x[1])+' <button type="button" data-afrm="'+x[0]+'" style="border:0;background:none;cursor:pointer;font-size:13px;line-height:1;padding:0;color:inherit" aria-label="Remove">✕</button></span>').join('')+'<button type="button" class="btn ghost sm" id="af-clear">Clear all</button>':''; }
+function afLoadViews(){ if(DB.views||afViewsBusy||!ME) return; afViewsBusy=true;
+  SB.from('saved_views').select('*').eq('user_id',ME.id).order('created_at').then(r=>{ afViewsBusy=false; if(r.error){ DB.views=[]; DB.viewsOff=true; } else { DB.views=(r.data||[]).map(x=>({id:x.id,name:x.name,f:afClean(x.filters||{})})); DB.viewsOff=false; }
+    if(ROUTE.name==='all'||ROUTE.name==='dash'){ if(!typingInView()) render(); } },()=>{ afViewsBusy=false; DB.views=[]; DB.viewsOff=true; }); }
+const afSame=(a,b)=>JSON.stringify(afSet(a))===JSON.stringify(afSet(b));
+function viewAll(){
+  afRestore(); afLoadViews();
+  const items=afItems(), uniq=(fn)=>[...new Set(items.reduce((a,it)=>a.concat(fn(it)),[]).filter(Boolean))];
+  const depts=uniq(it=>[it.dept]).sort(), stages=uniq(it=>it.stages).sort((a,b)=>{const ia=STAGE_ORDER.indexOf(a),ib=STAGE_ORDER.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib)||a.localeCompare(b);});
+  const byName=(a,b)=>user(a).name.localeCompare(user(b).name), whos=uniq(it=>it.holders).sort(byName), raisers=uniq(it=>[it.by]).sort(byName), decBys=uniq(it=>it.dec.map(d=>d.by)).sort(byName);
+  const vend={}; items.forEach(it=>{ if(it.vendor){ const k=it.vendor.toLowerCase(); if(!vend[k]) vend[k]=it.vendor; } }); const vendors=Object.keys(vend).sort().map(k=>vend[k]);
+  // a pick that no longer exists in the data would hide everything without showing why
+  if(AF.dept&&depts.indexOf(AF.dept)<0) AF.dept=''; if(AF.stage&&stages.indexOf(AF.stage)<0) AF.stage=''; if(AF.who&&whos.indexOf(AF.who)<0) AF.who=''; if(AF.by&&raisers.indexOf(AF.by)<0) AF.by='';
+  if(AF.decBy&&decBys.indexOf(AF.decBy)<0) AF.decBy=''; if(AF.vendor&&!vend[AF.vendor.toLowerCase()]) AF.vendor='';
+  const on=afChips(AF).length, moreOn=['vendor','by','pay','wait','decBy'].filter(k=>AF[k]).length+(AF.amin!==''||AF.amax!==''?1:0)+AF_TICK.filter(t=>AF[t[0]]).length;
+  const sel=(id,first,opts,val,dis)=>'<select id="'+id+'"'+(dis?' disabled title="Not for this kind of file"':'')+'><option value="">'+esc(first)+'</option>'+opts.map(o=>{ const v=Array.isArray(o)?o[0]:o, t=Array.isArray(o)?o[1]:o; return '<option value="'+esc(v)+'" '+(String(val)===String(v)?'selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select>';
+  const fld=(l,h)=>'<div><label>'+l+'</label>'+h+'</div>', people=L=>L.map(id=>[id,user(id).name]);
+  const T=DAY(), wk=(()=>{ const d=new Date(T+'T00:00:00'); d.setDate(d.getDate()-((d.getDay()+6)%7)); return d.toLocaleDateString('en-CA'); })(), mo=T.slice(0,8)+'01';
+  const lm=(()=>{ const d=new Date(mo+'T00:00:00'); d.setDate(0); const e=d.toLocaleDateString('en-CA'); return [e.slice(0,8)+'01',e]; })();
+  const quick=[['today','Today',T,T],['week','Week',wk,T],['month','Month',mo,T],['last','Last month',lm[0],lm[1]]];
+  const views=DB.views||[], cur=views.find(x=>x.id===afView), curSame=cur&&afSame(cur.f,AF), canX=ME.admin||ME.seeAll||ME.owner;
+  return '<div id="af-root"><div class="card pad" style="margin-bottom:16px">'+
+    (views.length?'<div class="row" id="af-views" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center"><span class="hint" style="margin:0">My views:</span>'+views.map(x=>'<button type="button" class="btn sm'+(afSame(x.f,AF)?' primary':'')+'" data-afv="'+x.id+'">'+esc(x.name)+'</button>').join('')+'</div>':'')+
+    '<div class="row" style="gap:10px;flex-wrap:wrap"><input id="af-q" type="text" style="flex:1;min-width:200px" placeholder="Search remark, FLOW / PO / WO / REQ number, vendor, site or person" value="'+esc(AF.q)+'" autocomplete="off">'+
+      '<button type="button" class="btn sm" id="af-more">Filters'+(moreOn?' · '+moreOn+' on':'')+' '+(afMore?'▴':'▾')+'</button>'+(canX?'<button type="button" class="btn sm" id="af-x">⬇ Excel</button>':'')+'</div>'+
+    '<div class="seg" id="af-kind" style="margin-top:12px;flex-wrap:wrap">'+AF_KIND.map(k=>'<button type="button" data-afk="'+k[0]+'" class="'+(AF.kind===k[0]?'on':'')+'">'+k[1]+'</button>').join('')+'</div>'+
+    '<div class="af-grid">'+fld('Status',sel('af-status','Every status',AF_STATUS,AF.status))+fld('Department / division',sel('af-dept','Every department',depts,AF.dept))+fld('Stage',sel('af-stage','All stages',stages,AF.stage))+fld('Waiting on (whose desk)',sel('af-who','Anyone',people(whos),AF.who))+
+      fld('Raised from','<input id="af-from" type="date" value="'+esc(AF.from)+'">')+fld('Raised to','<input id="af-to" type="date" value="'+esc(AF.to)+'">')+
+      '<div class="af-wide"><label>Quick dates</label><div class="seg af-quick">'+quick.map(x=>'<button type="button" data-afd="'+x[2]+'|'+x[3]+'" class="'+(AF.from===x[2]&&AF.to===x[3]?'on':'')+'">'+x[1]+'</button>').join('')+'</div></div>'+
+      fld('Decision on the file',sel('af-dec','Any decision',AF_DEC,AF.dec))+'</div>'+
+    (afMore?'<div id="af-morebox" style="border-top:1px dashed var(--line-2);margin-top:14px;padding-top:4px"><div class="af-grid">'+
+      fld('Vendor',sel('af-vendor','Any vendor',vendors,vend[(AF.vendor||'').toLowerCase()]||''))+fld('Raised by',sel('af-by','Anyone',people(raisers),AF.by))+
+      fld('Amount (₹)','<div style="display:flex;gap:6px"><input id="af-amin" type="number" min="0" step="1" placeholder="from" value="'+esc(AF.amin)+'" style="min-width:0;flex:1"><input id="af-amax" type="number" min="0" step="1" placeholder="to" value="'+esc(AF.amax)+'" style="min-width:0;flex:1"></div>')+
+      fld('Payment terms',sel('af-pay','Any',AF_PAY,AF.pay,afOff('pay')))+fld('Waiting on the same desk',sel('af-wait','Any time',AF_WAIT,AF.wait))+fld('Decision by',sel('af-decBy','Anyone',people(decBys),AF.decBy))+'</div>'+
+      '<div style="display:flex;gap:8px 18px;flex-wrap:wrap;margin-top:12px">'+AF_TICK.map(t=>'<label style="display:inline-flex;gap:7px;align-items:center;font-weight:400;margin:0'+(afOff(t[0])?';opacity:.45':'')+'"><input type="checkbox" data-aft="'+t[0]+'" '+(AF[t[0]]?'checked':'')+(afOff(t[0])?' disabled':'')+' style="width:auto">'+t[1]+'</label>').join('')+'</div>'+
+      '<p class="hint" style="margin:10px 0 0">Vendor and amount are known for work orders and requisitions, and for a PO only where they were entered. Greyed-out choices do not apply to the kind of file chosen above.</p></div>':'')+
+    '<div class="row" id="af-chips" style="gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center">'+afChipsHTML()+'</div>'+
+    (DB.viewsOff?'':'<div class="row" id="af-savebar" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">'+
+      (on&&!views.some(x=>afSame(x.f,AF))?'<button type="button" class="btn sm" id="af-save">＋ Save this view</button>':'')+
+      (cur?'<span class="hint" style="margin:0">View “'+esc(cur.name)+'”:</span>'+(curSame?'':'<button type="button" class="btn sm ghost" id="af-vupd">Update it with these filters</button>')+'<button type="button" class="btn sm ghost" id="af-vren">Rename</button><button type="button" class="btn sm ghost" id="af-vdel">Delete</button>':'')+
+      (!cur&&!on&&!views.length?'<span class="hint" style="margin:0">Set the filters you use often, then save them as a view. It will show on your Dashboard.</span>':'')+'</div>')+
+  '</div><div class="card" id="af-res">'+afResultsHTML(items)+'</div></div>';
+}
+function wireAll(v){
+  const root=$('#af-root',v); if(!root) return;
+  // drawn on the next tick, once: a box being removed mid-redraw fires its own change / blur and would ask for a second redraw
+  const redo=()=>{ afLimit=150; afKeep(); if(wireAll._t) return; wireAll._t=setTimeout(()=>{ wireAll._t=0; if(ROUTE.name==='all') render(); },0); };
+  const soft=()=>{ afLimit=150; afKeep(); const items=afItems(); $('#af-res',v).innerHTML=afResultsHTML(items); $('#af-chips',v).innerHTML=afChipsHTML(); wireRes(); wireChips(); };
+  const wireRes=()=>{ $$('[data-afgo]',v).forEach(b=>b.onclick=()=>{ const p=b.dataset.afgo.split(':'); go({name:p[0]==='flow'?'flowdetail':'detail',id:p[1]}); }); const m=$('#af-moreRows',v); if(m) m.onclick=()=>{ afLimit+=150; const items=afItems(); $('#af-res',v).innerHTML=afResultsHTML(items); wireRes(); }; };
+  const drop=k=>{ if(k==='dates'){ AF.from=''; AF.to=''; } else if(k==='amt'){ AF.amin=''; AF.amax=''; } else AF[k]=AF0()[k]; };
+  const wireChips=()=>{ $$('[data-afrm]',v).forEach(b=>b.onclick=()=>{ drop(b.dataset.afrm); redo(); }); const c=$('#af-clear',v); if(c) c.onclick=()=>{ AF=AF0(); afView=''; redo(); }; };
+  wireRes(); wireChips();
+  $('#af-q',v).oninput=e=>{ AF.q=e.target.value; soft(); };
+  $('#af-more',v).onclick=()=>{ afMore=!afMore; render(); };
+  $$('[data-afk]',v).forEach(b=>b.onclick=()=>{ AF.kind=b.dataset.afk; redo(); });
+  [['af-status','status'],['af-dept','dept'],['af-stage','stage'],['af-who','who'],['af-dec','dec'],['af-vendor','vendor'],['af-by','by'],['af-pay','pay'],['af-wait','wait'],['af-decBy','decBy'],['af-from','from'],['af-to','to'],['af-amin','amin'],['af-amax','amax']]
+    .forEach(x=>{ const el=$('#'+x[0],v); if(el) el.onchange=()=>{ AF[x[1]]=el.value; if(x[1]==='from'&&AF.to&&AF.from>AF.to) AF.to=AF.from; if(x[1]==='to'&&AF.from&&AF.to&&AF.to<AF.from) AF.from=AF.to; redo(); }; });
+  $$('[data-afd]',v).forEach(b=>b.onclick=()=>{ const p=b.dataset.afd.split('|'); if(AF.from===p[0]&&AF.to===p[1]){ AF.from=''; AF.to=''; } else { AF.from=p[0]; AF.to=p[1]; } redo(); });
+  $$('[data-aft]',v).forEach(b=>b.onchange=()=>{ AF[b.dataset.aft]=b.checked; redo(); });
+  $$('#af-views [data-afv]',v).forEach(b=>b.onclick=()=>{ const x=(DB.views||[]).find(y=>y.id===b.dataset.afv); if(!x) return; AF=Object.assign(AF0(),x.f); afView=x.id; afMore=false; redo(); });
+  const nameBox=(title,val,goLbl,run)=>modal({title,body:'<label for="afv-name">Name of the view</label><input id="afv-name" type="text" maxlength="40" value="'+esc(val||'')+'" placeholder="e.g. Project POs above 5 lakh" autocomplete="off"><p class="hint" style="margin:8px 0 0">It shows on your Dashboard with a live count, and here as a quick button. Only you see your views.</p><div id="afv-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
+    footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="afv-go">'+goLbl+'</button>',
+    onOpen:(m,close)=>{ setTimeout(()=>{ try{ $('#afv-name',m).focus(); }catch(_){} },60); $('#afv-go',m).onclick=async()=>{ try{ $('#afv-go',m).disabled=true; const id=await run($('#afv-name',m).value); DB.views=null; afView=id||afView; close(); toast('Saved.','ok'); afLoadViews(); }catch(e){ $('#afv-go',m).disabled=false; $('#afv-err',m).textContent=(e.message||'').replace(/^.*?: /,''); } }; }});
+  const cur=(DB.views||[]).find(x=>x.id===afView);
+  if($('#af-save',v)) $('#af-save',v).onclick=()=>nameBox('Save this view','','Save',nm=>rpc('view_save',{p_name:nm,p_filters:afSet(AF)}));
+  if($('#af-vren',v)&&cur) $('#af-vren',v).onclick=()=>nameBox('Rename the view',cur.name,'Save',nm=>rpc('view_save',{p_name:nm,p_filters:afSet(cur.f),p_id:cur.id}));
+  if($('#af-vupd',v)&&cur) $('#af-vupd',v).onclick=async()=>{ try{ await rpc('view_save',{p_name:cur.name,p_filters:afSet(AF),p_id:cur.id}); DB.views=null; toast('View updated.','ok'); afLoadViews(); }catch(e){ fail(e); } };
+  if($('#af-vdel',v)&&cur) $('#af-vdel',v).onclick=()=>modal({title:'Delete the view “'+cur.name+'”?',body:'<p style="margin:0">Only the saved filters are removed. No file is touched.</p>',footer:'<button class="btn" data-x>Keep it</button><button class="btn primary" id="afv-del">Delete</button>',
+    onOpen:(m,close)=>{ $('#afv-del',m).onclick=async()=>{ try{ await rpc('view_delete',{p_id:cur.id}); DB.views=null; afView=''; close(); toast('View deleted.','ok'); afLoadViews(); }catch(e){ close(); fail(e); } }; }});
+  if($('#af-x',v)) $('#af-x',v).onclick=()=>{ const L=afList(AF), lab=(A,k)=>{ const x=A.find(y=>y[0]===k); return x?x[1]:k; };
+    const A=[['Reference','Kind','Title / remark','Department','Raised on','Raised by','Status','Stage','Waiting on','Days on this desk','Amount','Vendor','Payment terms','Where it is']];
+    L.forEach(it=>A.push([it.ref,it.kindLabel,it.title,it.dept,fmtD(it.createdAt),user(it.by).name,lab(AF_STATUS,it.status),it.stages.join(' + '),it.holders.map(id=>user(id).name).join(', '),it.wait||'',it.amount==null?'':it.amount,it.vendor,it.pay?((it.pay.terms==='advance'?'Advance':it.pay.terms==='credit'?'Credit':'')+(it.pay.type==='multiple'?' · Multiple':it.pay.type==='single'?' · Single':'')):'',it.where]));
+    const F=afChips(AF).map(x=>[x[1]]), wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(A),'Files'); XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Filters used']].concat(F.length?F:[['None — everything you can see']])),'Filters');
+    XLSX.writeFile(wb,'setu-files-'+DAY()+'.xlsx'); toast(L.length+' file'+(L.length===1?'':'s')+' downloaded.','ok'); };
+}
+// the Dashboard: one tile per saved view, with a live count
+function afDashHTML(){ afLoadViews(); const V=DB.views||[]; if(!V.length) return ''; const items=afItems();
+  return '<div class="card" style="margin-top:14px" id="af-dash"><div class="row" style="padding:14px 18px;border-bottom:1px solid var(--line)"><h3>My saved views</h3></div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;padding:14px 16px">'+
+    V.map(x=>'<button type="button" data-afdash="'+x.id+'" style="text-align:left;border:1px solid var(--line-2);background:var(--surface);border-radius:12px;padding:12px 14px;cursor:pointer"><div class="num" style="font-size:24px;font-weight:700;color:var(--indigo)">'+afList(Object.assign(AF0(),x.f),items).length+'</div><div style="font-weight:600;margin-top:2px">'+esc(x.name)+'</div><div class="hint" style="margin-top:2px">'+esc(afChips(Object.assign(AF0(),x.f)).map(c=>c[1]).slice(0,3).join(' · '))+'</div></button>').join('')+'</div></div>'; }
+document.addEventListener('click',e=>{ const b=e.target.closest&&e.target.closest('[data-afdash]'); if(!b) return; const x=(DB.views||[]).find(y=>y.id===b.dataset.afdash); if(!x) return; afRestore(); AF=Object.assign(AF0(),x.f); afView=x.id; afMore=false; afLimit=150; afKeep(); go({name:'all'}); });
 
 /* ============================================================
    Detail — the chain, sub-branches, decisions
