@@ -77,7 +77,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v166';
+const APP_VER='v167';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2291,7 +2291,7 @@ function afItems(){
     const pay=f.steps.filter(s=>/^pay\d*$/.test(s.branch||'')), goods=f.steps.filter(s=>s.branch==='goods'), allDone=L=>L.length>0&&L.every(s=>s.status==='done'||s.status==='skipped');
     const amount=Number(F.amountPost||F.amount), vendor=String(F.vendorName||'').trim(), held=flowHeld(f)||live.some(s=>s.onHold), info=live.some(s=>s.infoRequested);
     const extra=Object.keys(F).map(k=>F[k]).filter(v=>typeof v==='string'||typeof v==='number').join(' '), who=holders.map(id=>user(id).name);
-    out.push({src:'flow',id:f.id,kind:f.head==='PO'?'po':'wo',title:flowRemark(f)?remarkShort(flowRemark(f)):(f.title||f.ref),ref:f.ref,kindLabel:flowHeadLabelF(f),dept,createdAt:f.createdAt,by:f.requesterId,
+    out.push({src:'flow',id:f.id,kind:f.head==='WO'?'wo':'po',title:flowRemark(f)?remarkShort(flowRemark(f)):(f.title||f.ref),ref:f.ref,kindLabel:flowHeadLabelF(f),dept,createdAt:f.createdAt,by:f.requesterId,
       status:f.status==='completed'?'done':f.status==='cancelled'?'cancelled':held?'hold':info?'info':'progress',
       stages:run?stages:[],holders:run?holders:[],amount:isFinite(amount)&&amount>0?amount:null,vendor,pay:f.paGate&&(f.paTerms||f.paType)?{terms:f.paTerms,type:f.paType}:null,wait:run?flowWaitDays(f):0,dec,
       held:run&&held,amend:!!f.amendId||am.some(m=>m.engine==='flow'&&m.requestId===f.id),xc:run&&(info||f.steps.some(s=>s.isDetour&&(s.status==='pending'||s.status==='waiting'))),
@@ -4954,6 +4954,24 @@ function viewGaruda(){
    inside Garuda (hidden from SETU's lists) but uses the same engine.
    ============================================================ */
 const isDirectFlow=f=>!!f&&f.department==='CNG'&&f.division==='Direct';
+// v167 (139): a CNG indent takes many POs / WOs; each one is its own file under the indent
+const cngMulti=f=>!!(f&&f.department==='CNG'&&f.fields&&String(f.fields.po_multi)==='true');
+const cngChild=f=>!!(f&&f.fields&&f.fields.parent_indent);
+const cngStopped=f=>cngMulti(f)&&f.steps.some(s=>s.action==='pomulti'&&s.status==='done');
+let cngKids={};   // indent id → {at, rows} from cng_po_children (also covers people who cannot load the PO files themselves)
+function cngKidsLoad(id,force){ const c=cngKids[id]; if(!force&&c&&(c.busy||Date.now()-c.at<20000)) return; cngKids[id]={at:c?c.at:0,rows:c?c.rows:null,busy:true};
+  rpc('cng_po_children',{p_indent:id},true).then(r=>{ cngKids[id]={at:Date.now(),rows:Array.isArray(r)?r:[],busy:false}; if(ROUTE.name==='flowdetail'&&ROUTE.id===id&&!typingInView()&&!$('.veil')) render(); },()=>{ cngKids[id]={at:Date.now(),rows:(c&&c.rows)||[],busy:false}; }); }
+function cngKidsHTML(f){ cngKidsLoad(f.id); const c=cngKids[f.id], rows=(c&&c.rows)||null, stop=f.fields.po_stopped, stopped=cngStopped(f), live=f.steps.find(s=>s.action==='pomulti'&&s.status==='pending');
+  const st=r=>r.status==='completed'?'<span class="tag t-ok">Completed</span>':r.status==='cancelled'?'<span class="tag t-bad">Cancelled</span>':r.held?'<span class="tag t-hold">On hold</span>':'<span class="tag t-prog">In progress</span>';
+  return '<div class="card" id="fl-pos" style="margin-bottom:12px"><div class="row" style="padding:12px 16px;gap:8px;flex-wrap:wrap;align-items:center"><b style="flex:1">PO / WO under this indent</b>'+
+      (stopped?'<span class="tag t-wait">Upload stopped</span>':live?'<span class="tag t-prog">Upload open</span>':'')+(rows?'<span class="tag t-wait">'+rows.length+'</span>':'')+'</div>'+
+    '<div class="hint" style="padding:0 16px 10px">'+(stopped?'No more PO / WO can be added'+(stop&&stop.by_name?' — stopped by '+esc(stop.by_name)+(stop.at?' on '+esc(fmtDT(ts(stop.at))):''):'')+'. The indent closes by itself when every PO / WO below has finished.'
+        :live?'Each PO / WO has its own approvals and its own GRN. More can be added until the uploader presses “Stop PO upload”.':'PO / WO can be added once the indent is approved.')+'</div>'+
+    (rows==null?'<div class="hint" style="padding:0 16px 12px">Loading…</div>':rows.length?rows.map(r=>{ const mine=DB.flows.some(x=>x.id===r.id);
+        return '<'+(mine?'button type="button" data-pogo="'+esc(r.id)+'"':'div')+' class="filerow" style="width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);border-radius:0;padding:10px 16px;align-items:flex-start'+(mine?';cursor:pointer':'')+'"><div style="min-width:0;flex:1"><b>'+esc(r.po_no||r.ref)+'</b>'+(r.vendor?' <span class="hint">'+esc(r.vendor)+'</span>':'')+
+          '<div class="hint">'+esc(r.ref)+' · added '+esc(fmtD(ts(r.created_at)))+' · '+r.lines+' item line'+(r.lines===1?'':'s')+'</div>'+(r.status==='running'&&r.where?'<div class="hint">'+esc(r.where)+(r.with?' — with '+esc(r.with):'')+'</div>':'')+'</div><div style="flex:none">'+st(r)+'</div></'+(mine?'button':'div')+'>'; }).join('')
+      :'<div class="hint" style="padding:0 16px 12px">None added yet.</div>')+
+    (stopped&&ME.owner&&f.status!=='cancelled'?'<div class="row" style="padding:10px 16px;border-top:1px solid var(--line)"><button class="btn sm" id="fl-poreopen">Open PO upload again</button><span class="hint" style="margin:0">Super admin only — use when Stop was pressed by mistake.</span></div>':'')+'</div>'; }
 const SETU_FLOWS=()=>DB.flows.filter(f=>!isDirectFlow(f));          // what SETU's own lists show
 const canRaiseDirect=()=>!!(ME&&(ME.owner||ME.admin||ME.cngPo));    // "Can raise CNG PO/WO" tick
 let garDock={inward:[],approvals:[],pos:[],grns:[],at:0,loading:false,err:''};
@@ -6747,6 +6765,7 @@ function flowStepRow(f,s){
   const tagHere=s.status==='pending'&&s.infoRequested&&(flowActiveTag(s)===ME.id||(!infoTargets(s).length&&f.requesterId===ME.id));   // 121: I was asked for more at this step
   if(f.status==='running'&&!f.amendId&&(s.status==='pending'||s.status==='waiting')&&(f.requesterId===ME.id||ME.admin||ME.owner||tagHere))
     detourBtn='<button class="btn ghost sm" data-fdetour="'+s.id+'" style="color:var(--indigo);padding:2px 9px">↪ Add cross-check</button>';
+  if(s.action==='pomulti'||s.action==='auto'){ ownerBtn=''; detourBtn=''; if(s.action==='auto') assignBtn=''; }     // v167: these two are closed by Stop / by themselves
   // 125: the super admin or an admin can take a cross-check off while it is still waiting or pending
   let rmDetourBtn='';
   if((ME.owner||ME.admin)&&s.isDetour&&f.status==='running'&&!f.amendId&&(s.status==='pending'||s.status==='waiting'))
@@ -6798,6 +6817,10 @@ function viewFlowDetail(id){
     (flowCanDelete(f)?'<button class="btn bad sm" id="fl-del">Delete request</button>':'')+'</div>';
   if(flowHeld(f)) left+='<div class="banner hold" id="fl-heldbar"><div style="flex:1;min-width:0"><b>On hold</b> — put on hold by '+esc(user(f.heldBy||f.requesterId).name)+(f.heldAt?' on '+esc(fmtDT(f.heldAt)):'')+'.<div style="margin-top:4px">Reason: '+esc(f.heldReason||'—')+'</div><div class="hint" style="margin-top:4px">Nobody can act on this file until it is resumed. It will go on from the same stage.</div></div>'+
     (f.requesterId===ME.id||ME.owner?'<button class="btn primary sm" id="fl-resume">▶ Resume</button>':'')+'</div>';
+  if(cngMulti(f)) left+=cngKidsHTML(f);
+  if(cngChild(f)){ const par=DB.flows.find(x=>x.id===f.fields.parent_indent);
+    left+='<div class="banner" id="fl-poparent" style="margin-bottom:12px"><div style="flex:1;min-width:0"><b>PO / WO '+esc(f.fields.po_no||'')+'</b> under indent <b>'+esc(f.fields.parent_ref||'')+'</b>'+(f.fields.indent_title?' · '+esc(f.fields.indent_title):'')+
+      '<div class="hint" style="margin-top:3px">'+(f.fields.indent_remarks?esc(remarkShort(f.fields.indent_remarks))+' · ':'')+'This PO / WO has its own approvals and its own GRN. If it is rejected it comes back to the person who uploaded it.</div></div>'+(par?'<button class="btn sm" data-pogo="'+esc(par.id)+'">Open the indent</button>':'')+'</div>'; }
   if(f.paGate&&f.paTerms){ const started=flowPaStarted(f), tot=f.paCount||1;
     left+='<div class="card pad" id="fl-pabar" style="margin-bottom:12px;padding:10px 16px"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><b>Payment Advice</b>'+
       '<span class="tag '+(f.paTerms==='advance'?'t-hold':'t-ok')+'">'+(f.paTerms==='advance'?'Advance':'Credit')+'</span>'+
@@ -6872,6 +6895,10 @@ function flowSidePanelOne(f){
       if((s.infoReplies||[]).length) w+=s.infoReplies.map(e=>'<div class="banner" style="margin-top:8px"><div class="hint"><b>'+esc(e.name||user(e.user_id).name)+'</b>'+(e.at?' · '+esc(fmtDT(ts(e.at))):'')+': '+esc(e.text)+'</div></div>').join('');
       if(DB.flowWithdrawOK!==false) w+='<div style="margin-top:12px"><button class="btn sm" id="fw-go" data-step="'+esc(s.id)+'">Withdraw my question and decide now</button><div class="hint" id="fw-err" style="color:var(--stop);margin-top:6px"></div></div>';
       return w+'</div>'; }
+    if(s.action==='pomulti'){ const n=((cngKids[f.id]||{}).rows||[]).length;
+      return '<div class="card pad" id="fl-pomulti"><h3>Upload PO / WO</h3><p class="hint" style="margin-top:4px">'+esc(f.ref)+' · add every PO or WO raised against this indent, one at a time. Each one goes through its own approvals and its own GRN.</p>'+
+        '<div class="grid" style="gap:9px;margin-top:14px"><button class="btn primary" data-fact="'+s.id+'">＋ Add a PO / WO</button><button class="btn bad" id="fl-postop">Stop PO upload</button></div>'+
+        '<p class="hint" style="margin-top:12px">'+(n?n+' added so far. ':'')+'Press <b>Stop PO upload</b> only when there are no more: after that nothing can be added to this indent.</p></div>'; }
     const approving=(s.action==='approve'||s.action==='confirm');
     let body='<div class="card pad"><h3>'+esc(s.label)+'</h3><p class="hint" style="margin-top:4px">'+esc(f.ref)+' · '+esc(flowHeadLabelF(f))+' · '+esc(f.division)+'</p>';
     if(s.infoReplies&&s.infoReplies.length) body+=s.infoReplies.map(e=>'<div class="banner" style="margin-top:8px"><div class="hint"><b>'+esc(e.name||user(e.user_id).name)+'</b> replied: '+esc(e.text)+'</div></div>').join('');
@@ -6882,7 +6909,8 @@ function flowSidePanelOne(f){
       // CNG approvals: Approve or Hold (pause), per the CNG flow
       body+='<button class="btn primary" data-fact="'+s.id+'">'+(s.action==='confirm'?'Confirm and pass on':'Approve and pass on')+'</button>'+
         (s.onHold?'<button class="btn" data-frelease="'+s.id+'">Resume (lift the hold)</button>'
-                 :'<button class="btn hold" data-fhold="'+s.id+'">Hold (pause here)</button>');
+                 :'<button class="btn hold" data-fhold="'+s.id+'">Hold (pause here)</button>')+
+        (s.canReject?'<button class="btn bad" data-freject="'+s.id+'">Reject — back to '+(cngChild(f)?'the PO uploader':'the start')+'</button>':'');
     } else if(approving&&s.cmdDual){
       // Nishant's dual step: sign for himself (CMD still signs next), or sign as CMD too (clears the CMD desk)
       body+='<button class="btn primary" data-fact="'+s.id+'">Approve — send to CMD desk</button>'+
@@ -6930,6 +6958,15 @@ function wireFlowDetail(v){
   $$('[data-ffile]',v).forEach(b=>b.onclick=()=>{ const id=b.dataset.ffile;
     let rec=null; DB.flows.forEach(f=>f.steps.forEach(s=>s.files.forEach(fl=>{if(fl.id===id)rec=fl}))); if(rec) openViewer(rec); });
   $$('[data-freject]',v).forEach(b=>b.onclick=()=>flowReject(b.dataset.freject));
+  $$('[data-pogo]',v).forEach(b=>b.onclick=()=>go({name:'flowdetail',id:b.dataset.pogo}));
+  if($('#fl-postop',v)) $('#fl-postop',v).onclick=()=>{ const fid=ROUTE.id, n=((cngKids[fid]||{}).rows||[]).length;
+    modal({title:'Stop PO upload?',body:'<p style="margin-top:0"><b>'+(n?n+' PO / WO '+(n===1?'has':'have')+' been added':'No PO / WO has been added')+'</b> to this indent.</p><p class="hint">After this, no more PO / WO can be added to it. The ones already added carry on through their approvals and GRN. Only the super admin can open the upload again.</p>',
+      footer:'<button class="btn" data-x>Not yet</button><button class="btn bad" id="pos-go">Stop PO upload</button>',
+      onOpen:(m,close)=>{ $('#pos-go',m).onclick=()=>{ close(); flowPinThen(async()=>{ busy(true); try{ await rpc('cng_po_stop',{p_indent:fid,p_pin:flowCall._pin}); delete cngKids[fid]; await load(['flows','notif']); busy(false); toast('PO upload stopped for this indent.','ok'); render(); }catch(e){ busy(false); fail(e); } }); }; }}); };
+  if($('#fl-poreopen',v)) $('#fl-poreopen',v).onclick=()=>{ const fid=ROUTE.id;
+    modal({title:'Open PO upload again',body:'<p class="hint" style="margin-top:0">The uploader will be able to add PO / WO to this indent again, and must press Stop once more when done. This is written in the trail.</p><label for="por-why">Why is it opened again?</label><input id="por-why" type="text" maxlength="200" placeholder="e.g. Stop was pressed by mistake"><div id="por-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
+      footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="por-go">Open it again</button>',
+      onOpen:(m,close)=>{ $('#por-go',m).onclick=async()=>{ try{ $('#por-go',m).disabled=true; await rpc('cng_po_reopen',{p_indent:fid,p_reason:$('#por-why',m).value}); delete cngKids[fid]; await load(['flows','notif']); close(); toast('PO upload is open again.','ok'); render(); }catch(e){ $('#por-go',m).disabled=false; $('#por-err',m).textContent=(e.message||'').replace(/^.*?: /,''); } }; }}); };
   $$('[data-fesc]',v).forEach(b=>b.onclick=()=>flowEscalate(b.dataset.fesc));
   $$('[data-fact]',v).forEach(b=>b.onclick=()=>flowAct(b.dataset.fact));
   $$('[data-factcmd]',v).forEach(b=>b.onclick=()=>flowAct(b.dataset.factcmd,'approve_cmd'));
@@ -7316,6 +7353,7 @@ function flowAct(stepId,kind){
   // CNG GRN preparation: Prashant records the received lines here; QRs mint on final approval
   const cngGrn=!!(f&&f.department==='CNG'&&s.stage==='GRN'&&s.substep===1);
   const cngPO=!!(f&&f.department==='CNG'&&/^Purchase/.test(s.stage||'')&&s.substep===1);
+  const poMulti=cngPO&&s.action==='pomulti';      // v167: adds one PO / WO under the indent (its own file)
   // the CNG PO/GRN steps use their own structured forms + photos, not the old per-station site-photo path
   const siteStep=isSiteStep(s)&&!cngGrn&&!cngPO;
   const grn={no:'',date:'',invoice:'',invDate:'',invPhoto:[],ewayPhoto:[],poLines:[],free:[{code:'',acc:'',rate:''}]};
@@ -7366,15 +7404,15 @@ function flowAct(stepId,kind){
     body+=s.fieldsSpec.map((lbl,i)=>'<div style="margin-top:8px"><label>'+esc(lbl)+'</label><input type="text" data-df="'+i+'"></div>').join('')+
       (s.needsFile?'<div style="margin-top:10px"><label>Attach copy</label><div id="fa-files"></div></div>':'');
   } else {
-    if(s.needsFile){ const multiPO=(s.stage==='Purchase'&&s.action==='initiate');
-      body+='<div style="margin-top:10px"><label>'+(multiPO?'Attach purchase order(s) — one indent can have several':siteStep?'Site photos — add photos from every station where the work was done':'Upload document(s)')+'</label><div id="fa-files"></div>'+
+    if(s.needsFile||poMulti){ const multiPO=(s.stage==='Purchase'&&s.action==='initiate');
+      body+='<div style="margin-top:10px"><label>'+(multiPO?'Attach purchase order(s) — one indent can have several':siteStep?'Site photos — add photos from every station where the work was done':(poMulti?'PO / WO document':'Upload document(s)'))+'</label><div id="fa-files"></div>'+
         (siteStep?'<div id="fa-sitetags" style="margin-top:8px"></div>':'')+'</div>'; }
   }
   if(s.needsDatetime) body+='<div style="margin-top:10px"><label for="fa-dt">Confirmation date & time</label><input type="datetime-local" id="fa-dt"></div>';
   // supporting documents are allowed on every step (quotations, comparisons, photos…)
   body+='<div style="margin-top:10px"><label>Supporting documents <span class="hint">optional</span></label><div id="fa-supp"></div></div>';
   body+='<div style="margin-top:10px"><label for="fa-rem">Remark <span class="hint">optional</span></label><input type="text" id="fa-rem"></div><div id="fa-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div>';
-  modal({title:flowActLabel(s),body:body,footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="fa-go">Continue</button>',
+  modal({title:poMulti?'Add a PO / WO':flowActLabel(s),body:body,footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="fa-go">Continue</button>',
     onOpen:(mv,cl)=>{
       // item 14: at the site-proof step each photo gets its station + date (gallery allowed)
       const siteMeta={}, siteRepaint=$('#fa-sitetags',mv)?sitePhotoTagger($('#fa-sitetags',mv),local.files,siteMeta):null;
@@ -7472,7 +7510,7 @@ function flowAct(stepId,kind){
         const err=$('#fa-err',mv); err.textContent='';
         const primary=filesPayload(local.files), supp=filesPayload(local.support);
         let files=primary.concat(supp), data=null;
-        if(s.needsFile && !primary.length && s.action!=='payment') return err.textContent='Upload the document first.';
+        if((s.needsFile||poMulti) && !primary.length && s.action!=='payment') return err.textContent=poMulti?'Upload the PO / WO document.':'Upload the document first.';
         if(s.needsDatetime){ dt=$('#fa-dt',mv).value; if(!dt) return err.textContent='Select the date & time.'; }
         if(s.action==='data'){ let miss=false; s.fieldsSpec.forEach((lbl,i)=>{const val=$('[data-df="'+i+'"]',mv).value.trim(); if(!val)miss=true; dataFields[lbl]=val;}); if(miss) return err.textContent='Fill all the fields.'; data=dataFields; }
         if(paNew){ data={};
@@ -7508,6 +7546,10 @@ function flowAct(stepId,kind){
           if(!lines.length) return err.textContent='Add at least one item (from the CNG master) with an order quantity.';
           if(!po.no.trim()) return err.textContent='Enter the PO number.';
           poData={po:{po_no:po.no.trim(),vendor:(po.vendor||'').trim(),po_date:'',expected_date:po.expected||'',site:''},lines:lines}; }
+        if(poMulti){ cl(); flowPinThen(async()=>{ busy(true);
+            try{ const id=await rpc('cng_po_add',{p_indent:f.id,p_po:poData.po,p_lines:poData.lines,p_pin:flowCall._pin,p_files:files});
+              delete cngKids[f.id]; await load(['flows','notif']); busy(false); toast('PO / WO '+poData.po.po_no+' added. It has gone for its approvals.','ok'); render(); }
+            catch(e){ busy(false); fail(e); } }); return; }
         cl(); flowPinThen(async()=>{
           // save each photo's station + date first; the database attaches them as the step records the files
           if(siteTags&&siteTags.length){ try{ await rpc('flow_photo_tags',{p_items:siteTags}); }catch(e){ fail(e); return; } }
