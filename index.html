@@ -100,7 +100,7 @@ button,input,select,textarea{font:inherit;color:inherit}
   .stat:before{width:auto;height:3px;inset:0 0 auto 0}
   .card.pad{padding:15px}
   h3{font-size:15.5px}
-  input[type=text],input[type=number],input[type=password],input[type=email],input[type=date],select,textarea{font-size:16px;padding:11px 12px}
+  input[type=text],input[type=number],input[type=password],input[type=email],input[type=date],input[type=time],select,textarea{font-size:16px;padding:11px 12px}
   .btn{padding:11px 16px;font-size:15px;min-height:44px} .btn.sm{padding:8px 13px;font-size:14px;min-height:38px} .btn.ghost.sm{min-height:0}
   .detail-grid{grid-template-columns:1fr;gap:14px}
   .tabs button{padding:11px 12px;font-size:15px}
@@ -184,7 +184,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 @media(max-width:540px){.g2,.g3,.g4{grid-template-columns:1fr}}
 label{display:block;font-size:13px;color:var(--ink-soft);font-weight:500;margin-bottom:5px}
 .hint{color:var(--steel);font-size:12.5px;margin-top:5px}
-input[type=text],input[type=number],input[type=password],input[type=email],input[type=date],select,textarea{width:100%;background:var(--surface);border:1px solid var(--line-2);border-radius:var(--r);padding:9px 11px}
+input[type=text],input[type=number],input[type=password],input[type=email],input[type=date],input[type=time],select,textarea{width:100%;background:var(--surface);border:1px solid var(--line-2);border-radius:var(--r);padding:9px 11px}
 input:focus,select:focus,textarea:focus{border-color:var(--indigo);outline:none;box-shadow:0 0 0 3px var(--indigo-soft)}
 /* masked password box (a text box showing dots — see pwInput() in app.js) + Show/Hide */
 .pw-wrap{position:relative;display:block}
@@ -277,7 +277,7 @@ tbody tr:last-child td{border-bottom:0}
 .ask-hello{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px;font-size:14px;line-height:1.45}
 .ask-cards{display:flex;flex-direction:column;gap:6px;max-width:92%}.ask-card{display:flex;gap:9px;align-items:center;text-align:left;background:var(--surface);border:1px solid var(--line-2);border-radius:12px;padding:8px 11px;cursor:pointer;font-size:13.5px;width:100%}.ask-card:hover{border-color:var(--indigo)}
 .ask-prop{background:var(--surface);border:1px solid var(--indigo);border-radius:12px;padding:10px 12px;font-size:13.5px}
-.ask-f{display:flex;gap:6px;align-items:center;padding:10px;border-top:1px solid var(--line);background:var(--surface)}.ask-f input{flex:1;min-width:0}.ask-f select{width:auto;padding:6px 4px;font-size:12px;max-width:84px}
+.ask-f{display:flex;gap:6px;align-items:center;padding:10px;border-top:1px solid var(--line);background:var(--surface)}.ask-f input,.ask-f textarea{flex:1;min-width:0}.ask-f textarea{resize:none;min-height:40px;max-height:132px;line-height:1.35;overflow-y:auto}.ask-f{align-items:flex-end}.ask-f select{width:auto;padding:6px 4px;font-size:12px;max-width:84px}
 #ask-mic{border:1px solid var(--line-2);background:var(--surface);border-radius:50%;width:38px;height:38px;flex:none;cursor:pointer;font-size:16px}#ask-mic.on{background:var(--stop);border-color:var(--stop)}
 @media(max-width:640px){#ask-fab{right:12px;bottom:calc(78px + env(safe-area-inset-bottom,0px));padding:11px 13px}.ask-fab-l{display:none}#ask-panel{right:0;left:0;top:0;bottom:0;width:auto;max-width:none;height:auto;max-height:none;border-radius:0;border:0}}
 .me-row{display:flex;gap:12px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}.me-row>.hint:first-child{width:108px;flex:none}
