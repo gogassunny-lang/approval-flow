@@ -77,7 +77,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v164';
+const APP_VER='v165';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3370,24 +3370,31 @@ async function loadWTasks(){
   DB.wtasks=(r.data||[]).map(wtMap);
 }
 const wtFind=id=>(DB.wtasks||[]).find(x=>x.id===id)||(DB.wtAll||[]).find(x=>x.id===id);
-const wtMap=t=>({id:t.id,ref:t.ref,kind:t.kind,title:t.title,details:t.details||'',priority:t.priority,dueOn:t.due_on||'',createdBy:t.created_by,status:t.status,madeBy:t.made_by||null,approval:t.approval||'none',approvedAt:ts(t.approved_at),editedAt:ts(t.edited_at),
+const wtMap=t=>({id:t.id,ref:t.ref,kind:t.kind,title:t.title,details:t.details||'',priority:t.priority,dueOn:t.due_on||'',dueTime:String(t.due_time||'').slice(0,5),loop:t.loop||[],createdBy:t.created_by,status:t.status,madeBy:t.made_by||null,approval:t.approval||'none',approvedAt:ts(t.approved_at),editedAt:ts(t.edited_at),
     rating:t.rating,ratingNote:t.rating_note||'',cancelWhy:t.cancel_why||'',createdAt:ts(t.created_at),closedAt:ts(t.closed_at),
-    people:(t.people||[]).map(p=>({userId:p.user_id,part:p.part||'',dueOn:p.due_on||'',status:p.status,declineWhy:p.decline_why||'',submitNote:p.submit_note||'',submittedAt:ts(p.submitted_at),
+    people:(t.people||[]).map(p=>({userId:p.user_id,part:p.part||'',dueOn:p.due_on||'',dueTime:String(p.due_time||'').slice(0,5),extTime:String(p.ext_time||'').slice(0,5),status:p.status,declineWhy:p.decline_why||'',submitNote:p.submit_note||'',submittedAt:ts(p.submitted_at),
       rating:p.rating,ratingNote:p.rating_note||'',returned:p.returned||0,extDue:p.ext_due||'',extWhy:p.ext_why||''}))});
 const WT_KIND={personal:'Personal',single:'One person',shared:'Shared',split:'Split'};
 const WT_PRI={high:['t-bad','High'],medium:['t-hold','Medium'],low:['t-wait','Low']};
 const dOn=d=>d?fmtD(new Date(d+'T00:00:00').getTime()):'';
 const wtMe=t=>t.people.find(p=>p.userId===ME.id);
 const wtDue=(t,p)=>(p&&p.dueOn)||t.dueOn;
-const wtLate=(t,p)=>{ const d=wtDue(t,p); return !!d&&d<DAY(); };
-const wtTodo=()=>(DB.wtasks||[]).filter(t=>t.status==='open'&&((t.kind==='personal'&&t.createdBy===ME.id)||(wtMe(t)&&wtMe(t).status==='open'))).sort((a,b)=>(wtDue(a,wtMe(a))||'9999').localeCompare(wtDue(b,wtMe(b))||'9999'));
+// v165 (137): a task may carry a due time. With a time it is late from that time; without, at the end of that day (India time).
+const tOn=tm=>{ if(!tm) return ''; const h=+tm.slice(0,2), m=tm.slice(3,5); return ((h%12)||12)+':'+m+(h<12?' am':' pm'); };
+const wtDueT=(t,p)=>(p&&p.dueOn)?(p.dueTime||''):(t.dueTime||'');
+const wtDueTxt=(d,tm)=>d?dOn(d)+(tm?', '+tOn(tm):''):'';
+const wtDueMs=(d,tm)=>new Date(d+'T'+(tm?tm+':00':'23:59:59')+'+05:30').getTime();
+const wtLate=(t,p)=>{ const d=wtDue(t,p); return !!d&&Date.now()>wtDueMs(d,wtDueT(t,p)); };
+const wtInLoop=t=>(t.loop||[]).indexOf(ME.id)>=0&&t.createdBy!==ME.id&&t.madeBy!==ME.id&&!wtMe(t);
+const wtLoopList=()=>(DB.wtasks||[]).filter(t=>t.status==='open'&&wtInLoop(t));
+const wtTodo=()=>(DB.wtasks||[]).filter(t=>t.status==='open'&&((t.kind==='personal'&&t.createdBy===ME.id)||(wtMe(t)&&wtMe(t).status==='open'))).sort((a,b)=>{ const k=x=>{ const d=wtDue(x,wtMe(x)); return d?d+' '+(wtDueT(x,wtMe(x))||'23:59'):'9999'; }; return k(a).localeCompare(k(b)); });
 const wtWaiting=()=>(DB.wtasks||[]).filter(t=>t.status==='open'&&wtMe(t)&&wtMe(t).status==='submitted');
 // v156 (126): a task made in someone else's name — madeBy typed it, createdBy owns it; 'proposed' = waiting for the owner's yes
 const wtProposed=t=>t.status==='proposed';
 const wtGiven=()=>(DB.wtasks||[]).filter(t=>t.kind!=='personal'&&((t.status==='open'&&(t.createdBy===ME.id||t.madeBy===ME.id))||(wtProposed(t)&&t.madeBy===ME.id)));
 const wtNeedsMe=()=>(DB.wtasks||[]).filter(t=>t.kind!=='personal'&&t.createdBy===ME.id&&((t.status==='open'&&t.people.some(p=>p.status==='submitted'||(p.status==='open'&&p.extDue)))||wtProposed(t)));
-const wtOthers=()=>(DB.wtasks||[]).filter(t=>t.status==='open'&&t.kind!=='personal'&&t.createdBy!==ME.id&&t.madeBy!==ME.id&&!wtMe(t));
-const wtClosed=()=>(DB.wtasks||[]).filter(t=>(t.status!=='open'&&!wtProposed(t)&&(t.createdBy===ME.id||t.madeBy===ME.id||wtMe(t)))||(t.status==='open'&&wtMe(t)&&wtMe(t).status==='accepted')).sort((a,b)=>(b.closedAt||b.createdAt)-(a.closedAt||a.createdAt));
+const wtOthers=()=>(DB.wtasks||[]).filter(t=>t.status==='open'&&t.kind!=='personal'&&t.createdBy!==ME.id&&t.madeBy!==ME.id&&!wtMe(t)&&!wtInLoop(t));
+const wtClosed=()=>(DB.wtasks||[]).filter(t=>(t.status!=='open'&&!wtProposed(t)&&(t.createdBy===ME.id||t.madeBy===ME.id||wtMe(t)||wtInLoop(t)))||(t.status==='open'&&wtMe(t)&&wtMe(t).status==='accepted')).sort((a,b)=>(b.closedAt||b.createdAt)-(a.closedAt||a.createdAt));
 const wtBadge=()=>DB.wtReady?wtTodo().length+wtNeedsMe().length:0;
 const wtWith=id=>(DB.wtasks||[]).filter(t=>t.status==='open'&&t.kind!=='personal'&&((t.createdBy===ME.id&&t.people.some(p=>p.userId===id))||(t.createdBy===id&&!!wtMe(t))||(t.createdBy!==ME.id&&!wtMe(t)&&(t.createdBy===id||t.people.some(p=>p.userId===id)))));
 const stars=n=>n?'<span style="color:#D9930D;letter-spacing:1px" title="'+n+' of 5">'+'★'.repeat(n)+'<span style="color:var(--line-2)">'+'★'.repeat(5-n)+'</span></span>':'';
@@ -3401,19 +3408,21 @@ const wtStateTag=t=>{ const me=wtMe(t);
   if(me&&me.status==='open'&&me.returned) return '<span class="tag t-hold">Sent back</span>';
   if(t.createdBy===ME.id&&t.people.some(p=>p.status==='submitted')) return '<span class="tag t-hold">Rate it</span>';
   if(t.createdBy===ME.id&&t.people.some(p=>p.status==='open'&&p.extDue)) return '<span class="tag t-hold">Asks for time</span>';
+  if(wtInLoop(t)) return '<span class="tag t-wait">In loop</span>';
   return ''; };
-function wtRow(t){ const me=wtMe(t), due=wtDue(t,me), late=t.status==='open'&&(me?me.status==='open'&&wtLate(t,me):t.people.some(p=>p.status==='open'&&wtLate(t,p))||(t.kind==='personal'&&wtLate(t)));
+function wtRow(t){ const me=wtMe(t), due=wtDue(t,me), dueT=wtDueT(t,me), late=t.status==='open'&&(me?me.status==='open'&&wtLate(t,me):t.people.some(p=>p.status==='open'&&wtLate(t,p))||(t.kind==='personal'&&wtLate(t)));
   const who=t.kind==='personal'?'Personal':(wtProposed(t)&&t.createdBy===ME.id)?'Created in your name by '+user(t.madeBy).name:(t.createdBy===ME.id||t.madeBy===ME.id)?(t.madeBy===ME.id?'For '+user(t.createdBy).name+' · to ':'To ')+t.people.filter(p=>p.status!=='declined').map(p=>user(p.userId).name).slice(0,3).join(', ')+(t.people.length>3?' +'+(t.people.length-3):''):'From '+user(t.createdBy).name;
   return '<button type="button" class="filerow" data-wt="'+t.id+'" style="width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);border-radius:0;cursor:pointer;padding:11px 16px">'+
     '<div style="min-width:0;flex:1"><b>'+esc(t.title)+'</b>'+(me&&me.part?'<div class="hint">My part: '+esc(me.part)+'</div>':'')+
     '<div class="hint">'+esc(who)+' · '+esc(t.ref)+(t.kind==='shared'||t.kind==='split'?' · '+WT_KIND[t.kind]:'')+'</div>'+
-    '<div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">'+(due?'<span class="tag '+(late?'t-bad':'t-wait')+'">'+(late?'Overdue · ':'Due ')+esc(dOn(due))+'</span>':'')+'<span class="tag '+WT_PRI[t.priority][0]+'">'+WT_PRI[t.priority][1]+'</span>'+wtStateTag(t)+
+    '<div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">'+(due?'<span class="tag '+(late?'t-bad':'t-wait')+'">'+(late?'Overdue · ':'Due ')+esc(wtDueTxt(due,dueT))+'</span>':'')+'<span class="tag '+WT_PRI[t.priority][0]+'">'+WT_PRI[t.priority][1]+'</span>'+wtStateTag(t)+
       (me&&me.rating?stars(me.rating):(t.rating&&t.createdBy===ME.id?stars(t.rating):''))+'</div></div><span class="hint" style="font-size:18px">›</span></button>'; }
 const wireWtRows=v=>$$('[data-wt]',v).forEach(b=>b.onclick=()=>go({name:'task',id:b.dataset.wt}));
 function viewWTasks(){
   head('My tasks','What you have to do, what you gave to others, and what is waiting for your rating');
-  const todo=wtTodo(), wait=wtWaiting(), given=wtGiven(), needs=wtNeedsMe(), closed=wtClosed(), others=wtOthers(), leg=myTasks().length;
+  const todo=wtTodo(), wait=wtWaiting(), given=wtGiven(), needs=wtNeedsMe(), closed=wtClosed(), others=wtOthers(), inloop=wtLoopList(), leg=myTasks().length;
   if(wtTab==='others'&&!others.length) wtTab='todo';
+  if(wtTab==='loop'&&!inloop.length) wtTab='todo';
   if(wtTab==='all'&&!(ME.owner&&DB.ownReady)) wtTab='todo';
   const tab=(k,l,n)=>'<button data-wttab="'+k+'" class="'+(wtTab===k?'on':'')+'">'+l+(n?' <span class="pill" style="position:static;display:inline-block;margin-left:4px">'+n+'</span>':'')+'</button>';
   const empty=(h,p)=>'<div class="empty" style="padding:22px 16px"><h3>'+h+'</h3><p class="hint">'+p+'</p></div>';
@@ -3423,11 +3432,12 @@ function viewWTasks(){
       (leg?'<div style="margin:16px 0 6px"><b>From approval files</b><div class="hint">Work a manager handed you inside a request</div></div>'+viewLegacyTasks(true):'');
   else if(wtTab==='given') body='<div class="card">'+(given.length?given.map(wtRow).join(''):empty('You have not given anyone a task','Press “New task” and choose who should do it.'))+'</div>';
   else if(wtTab==='rate') body='<div class="card">'+(needs.length?needs.map(wtRow).join(''):empty('Nothing is waiting for you','When someone marks your task done, or asks for more time, it comes here.'))+'</div>';
+  else if(wtTab==='loop') body='<p class="hint" style="margin:0 0 8px">Open tasks you are kept in loop on. You can read everything and comment; the work is with the people named on the task.</p><div class="card" id="wt-loop">'+inloop.map(wtRow).join('')+'</div>';
   else if(wtTab==='others') body='<p class="hint" style="margin:0 0 8px">Open tasks where you were mentioned, and of the people below you'+(ME.admin||ME.owner?' and, as an admin, everyone':'')+'. You can read and comment.</p><div class="card">'+others.slice(0,150).map(wtRow).join('')+'</div>';
   else if(wtTab==='all') body=viewWtAll();
   else body='<div class="card">'+(closed.length?closed.slice(0,100).map(wtRow).join(''):empty('Nothing closed yet','Accepted and cancelled tasks of the last 45 days are listed here, with the rating.'))+'</div>';
   return '<div id="wt-root"><div class="row" style="gap:10px;margin-bottom:12px;flex-wrap:wrap"><button class="btn primary" id="wt-new">＋ New task</button></div>'+
-    '<div class="seg" style="margin-bottom:12px;flex-wrap:wrap">'+tab('todo','To do',todo.length+leg)+tab('given','Given by me',given.length)+tab('rate','Needs me',needs.length)+tab('done','Done',0)+(others.length?tab('others','Team',others.length):'')+(ME.owner&&DB.ownReady?tab('all','All tasks',0):'')+'</div>'+body+'</div>';
+    '<div class="seg" style="margin-bottom:12px;flex-wrap:wrap">'+tab('todo','To do',todo.length+leg)+tab('given','Given by me',given.length)+tab('rate','Needs me',needs.length)+tab('done','Done',0)+(inloop.length?tab('loop','In loop',inloop.length):'')+(others.length?tab('others','Team',others.length):'')+(ME.owner&&DB.ownReady?tab('all','All tasks',0):'')+'</div>'+body+'</div>';
 }
 function wireTasks(v){
   if(!$('#wt-root',v)) return;
@@ -3438,46 +3448,55 @@ function wireTasks(v){
 }
 /* ---- New task ---- */
 function wtNewDialog(pre){
-  const d={kind:(pre&&pre.kind)||'single',owner:null,people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||''}),files:[]};
+  const d={kind:(pre&&pre.kind)||'single',owner:null,loop:[],people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:'',time:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||'',time:''}),files:[]};
   const KINDS=[['personal','For me'],['single','One person'],['shared','Shared'],['split','Split']];
   const HELP={personal:'A to-do for yourself.',single:'One person does it and presses Done. You accept and rate.',shared:'Given to several people together. Anyone of them presses Done and it is done for all. You give one rating, for all of them.',split:'One task with parts. Each person does and submits their own part, and you rate each person separately.'};
   modal({title:'New task',
     body:'<div class="seg" id="nt-kind" style="margin-bottom:6px"></div><p class="hint" id="nt-help" style="margin:0 0 12px"></p>'+
       '<label for="nt-title">Task</label><input id="nt-title" type="text" maxlength="200" placeholder="What has to be done" autocomplete="off">'+
       '<label for="nt-det" style="margin-top:10px">Details (optional)</label><textarea id="nt-det" rows="2" maxlength="4000"></textarea>'+
-      '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="nt-due" id="nt-duel">Due date</label><input id="nt-due" type="date" min="'+esc(DAY())+'"></div><div><label for="nt-pri">Priority</label><select id="nt-pri"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></div></div>'+
-      '<div id="nt-people" style="margin-top:12px"></div><div id="nt-owner" style="margin-top:12px"></div><div id="nt-files" style="margin-top:12px"></div><div id="nt-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
+      '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="nt-due" id="nt-duel">Due date</label><input id="nt-due" type="date" min="'+esc(DAY())+'"></div><div><label for="nt-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="nt-time" type="time"></div></div>'+
+      '<div class="hint" style="margin-top:4px">With a time, the task is due at that time. Without one, by the end of that day.</div>'+
+      '<div style="margin-top:10px"><label for="nt-pri">Priority</label><select id="nt-pri"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></div>'+
+      '<div id="nt-people" style="margin-top:12px"></div><div id="nt-loop" style="margin-top:12px"></div><div id="nt-owner" style="margin-top:12px"></div><div id="nt-files" style="margin-top:12px"></div><div id="nt-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
     footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="nt-go">Create task</button>',
     onOpen:(m,close)=>{
       uploader($('#nt-files',m),d.files,{mode:'support',label:'Attach files or photos (optional)'});
-      const keep=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); };
+      const keep=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); };
       const paint=()=>{
         $('#nt-kind',m).innerHTML=KINDS.map(k=>'<button type="button" data-k="'+k[0]+'" class="'+(d.kind===k[0]?'on':'')+'">'+k[1]+'</button>').join('');
-        $$('#nt-kind button',m).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); d.kind=b.dataset.k; if(d.kind==='single'&&d.people.length>1) d.people=d.people.slice(0,1); paint(); });
+        $$('#nt-kind button',m).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.kind=b.dataset.k; if(d.kind==='single'&&d.people.length>1) d.people=d.people.slice(0,1); paint(); });
         $('#nt-help',m).textContent=HELP[d.kind]; $('#nt-duel',m).textContent=d.kind==='personal'?'Due date (optional)':'Due date';
-        const pm=$('#nt-people',m), om=$('#nt-owner',m);
-        if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; d.owner=null; $('#nt-go',m).textContent='Create task'; return; }
+        const pm=$('#nt-people',m), om=$('#nt-owner',m), lm=$('#nt-loop',m);
+        if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; lm.innerHTML=''; d.owner=null; d.loop=[]; $('#nt-go',m).textContent='Create task'; return; }
         // v156: the task can be created in someone else's name; that person approves it first, then accepts and rates
         om.innerHTML='<label>In whose name? (optional)</label>'+(d.owner?'<div class="filerow"><div style="min-width:0;flex:1"><b>'+esc(user(d.owner).name)+'</b><div class="hint">Task owner. Gets one request to approve; the task is given only after that. Accepts and rates the work.</div></div><button type="button" class="btn sm ghost" id="nt-orm">Remove</button></div>'
           :'<p class="hint" style="margin:0 0 6px">Leave empty when the task is from you. Choose a person when someone told you to give this task for them.</p><div id="nt-opick"></div>');
         if(d.owner) $('#nt-orm',om).onclick=()=>{ keep(); d.owner=null; paint(); };
-        else personPicker($('#nt-opick',om),{placeholder:'Search the task owner',exclude:()=>[ME.id].concat(d.people.map(x=>x.id)),onPick:id=>{ keep(); d.owner=id; paint(); }});
+        else personPicker($('#nt-opick',om),{placeholder:'Search the task owner',exclude:()=>[ME.id].concat(d.people.map(x=>x.id)).concat(d.loop),onPick:id=>{ keep(); d.owner=id; paint(); }});
         $('#nt-go',m).textContent=d.owner?'Send for approval':'Create task';
         const full=d.kind==='single'&&d.people.length>=1;
         pm.innerHTML='<label>'+(d.kind==='single'?'Who does it':d.kind==='shared'?'Who does it (two or more)':'Parts — who does what')+'</label>'+
           d.people.map((x,i)=>'<div class="filerow" style="flex-wrap:wrap"><div style="min-width:140px;flex:1"><b>'+esc(user(x.id).name)+'</b><div class="hint">'+esc(user(x.id).role||'')+'</div></div>'+
-            (d.kind==='split'?'<input class="nt-part" data-i="'+i+'" type="text" maxlength="300" placeholder="Their part of the work" value="'+esc(x.part)+'" style="flex:2;min-width:160px"><input class="nt-pdue" data-i="'+i+'" type="date" min="'+esc(DAY())+'" value="'+esc(x.due)+'" title="Own due date (optional)" style="width:150px">':'')+
+            (d.kind==='split'?'<input class="nt-part" data-i="'+i+'" type="text" maxlength="300" placeholder="Their part of the work" value="'+esc(x.part)+'" style="flex:2;min-width:160px"><input class="nt-pdue" data-i="'+i+'" type="date" min="'+esc(DAY())+'" value="'+esc(x.due)+'" title="Own due date (optional)" style="width:150px"><input class="nt-ptime" data-i="'+i+'" type="time" value="'+esc(x.time||'')+'" title="Own due time (optional, goes with the own date)" style="width:118px">':'')+
             '<button type="button" class="btn sm ghost" data-prm="'+i+'">Remove</button></div>').join('')+
           (full?'':'<div id="nt-pick" style="margin-top:6px"></div>');
-        $$('[data-prm]',pm).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); d.people.splice(+b.dataset.prm,1); paint(); });
-        if(!full) personPicker($('#nt-pick',pm),{placeholder:'Search a name or employee ID',exclude:()=>[ME.id].concat(d.owner?[d.owner]:[]).concat(d.people.map(x=>x.id)),onPick:id=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); d.people.push({id,part:'',due:''}); paint(); }});
+        $$('[data-prm]',pm).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.people.splice(+b.dataset.prm,1); paint(); });
+        if(!full) personPicker($('#nt-pick',pm),{placeholder:'Search a name or employee ID',exclude:()=>[ME.id].concat(d.owner?[d.owner]:[]).concat(d.people.map(x=>x.id)).concat(d.loop),onPick:id=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.people.push({id,part:'',due:'',time:''}); paint(); }});
+        // v165 (137): people kept in loop — told about the task, can read and comment, nothing else
+        lm.innerHTML='<label>Keep in loop <span class="hint" style="font-weight:400">optional</span></label><p class="hint" style="margin:0 0 6px">For reference only. They are told, can read the task and comment. They cannot mark it done or change it.</p>'+
+          (d.loop.length?'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">'+d.loop.map((id,i)=>'<span class="tag t-wait" style="display:inline-flex;gap:6px;align-items:center">'+esc(user(id).name)+' <button type="button" data-lrm="'+i+'" style="border:0;background:none;cursor:pointer;font-size:14px;line-height:1;padding:0" aria-label="Remove">✕</button></span>').join('')+'</div>':'')+'<div id="nt-lpick"></div>';
+        $$('[data-lrm]',lm).forEach(b=>b.onclick=()=>{ keep(); d.loop.splice(+b.dataset.lrm,1); paint(); });
+        personPicker($('#nt-lpick',lm),{placeholder:'Search a person to keep in loop',exclude:()=>[ME.id].concat(d.owner?[d.owner]:[]).concat(d.people.map(x=>x.id)).concat(d.loop),onPick:id=>{ keep(); d.loop.push(id); paint(); }});
       };
       paint();
       if(pre){ if(pre.title) $('#nt-title',m).value=pre.title; if(pre.details) $('#nt-det',m).value=pre.details; if(pre.due_on) $('#nt-due',m).value=pre.due_on; if(pre.priority) $('#nt-pri',m).value=pre.priority; }
       $('#nt-go',m).onclick=async()=>{ const err=$('#nt-err',m); err.textContent='';
-        $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; });
-        const people=d.kind==='personal'?null:d.people.map(x=>({user_id:x.id,part:x.part,due_on:x.due||''}));
-        try{ $('#nt-go',m).disabled=true; const args={p_kind:d.kind,p_title:$('#nt-title',m).value,p_details:$('#nt-det',m).value,p_priority:$('#nt-pri',m).value,p_due:$('#nt-due',m).value||null,p_people:people,p_files:filesPayload(d.files)}; if(d.owner&&d.kind!=='personal') args.p_owner=d.owner;
+        $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; });
+        const people=d.kind==='personal'?null:d.people.map(x=>{ const o={user_id:x.id,part:x.part,due_on:x.due||''}; if(x.time&&x.due) o.due_time=x.time; return o; });
+        if(d.kind==='split'&&d.people.some(x=>x.time&&!x.due)){ err.textContent='A part\'s own time needs its own date. Give the date, or clear the time.'; return; }
+        const dtm=$('#nt-time',m).value||''; if(dtm&&!$('#nt-due',m).value){ err.textContent='Give a date with the time.'; return; }
+        try{ $('#nt-go',m).disabled=true; const args={p_kind:d.kind,p_title:$('#nt-title',m).value,p_details:$('#nt-det',m).value,p_priority:$('#nt-pri',m).value,p_due:$('#nt-due',m).value||null,p_people:people,p_files:filesPayload(d.files)}; if(d.owner&&d.kind!=='personal') args.p_owner=d.owner; if(dtm) args.p_due_time=dtm; if(d.kind!=='personal'&&d.loop.length) args.p_loop=d.loop.slice();
           const id=await rpc('wt_create',args);
           await loadWTasks(); toast(args.p_owner?'Sent to '+user(args.p_owner).name+' for approval.':'Task created.','ok'); wtTab=d.kind==='personal'?'todo':'given'; closeThen(close,()=>go({name:'task',id})); }
         catch(e){ $('#nt-go',m).disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
@@ -3491,7 +3510,7 @@ async function wtLoadDetail(id){
   wtDetail={id,loading:false,edits:(r[2]&&!r[2].error&&r[2].data)||[],events:(r[0].data||[]).map(e=>({id:e.id,userId:e.user_id,by:e.by_name,action:e.action,detail:e.detail||'',at:ts(e.at),editedAt:ts(e.edited_at),mentions:e.mentions||[]})),files:(r[1].data||[]).map(f=>({id:f.id,userId:f.user_id,name:f.name,path:f.path,size:f.size,at:ts(f.at)}))};
   if(ROUTE.name==='task'&&ROUTE.id===id&&!typingInView()) render();
 }
-const WT_ACT={created:'created the task',submitted:'marked it done',accepted:'accepted',closed:'Task closed','sent back':'sent it back',declined:'declined','asked for time':'asked for more time','more time given':'gave more time','more time refused':'did not give more time',changed:'changed',cancelled:'cancelled the task','person added':'added',approved:'approved it',refused:'refused it',withdrawn:'withdrew it'};
+const WT_ACT={created:'created the task',submitted:'marked it done',accepted:'accepted',closed:'Task closed','kept in loop':'kept in loop','removed from loop':'removed from loop','sent back':'sent it back',declined:'declined','asked for time':'asked for more time','more time given':'gave more time','more time refused':'did not give more time',changed:'changed',cancelled:'cancelled the task','person added':'added',approved:'approved it',refused:'refused it',withdrawn:'withdrew it'};
 // v156: a comment / the task wording can be edited for one hour
 const WT_EDIT_MS=3600000;
 const wtCanEditCom=e=>e.action==='comment'&&e.userId===ME.id&&Date.now()-e.at<WT_EDIT_MS;
@@ -3520,7 +3539,8 @@ function viewTask(id){
   if(wtDetail.id!==id) wtLoadDetail(id);
   let html='<div id="task-root" data-id="'+esc(id)+'"><div class="row" style="margin-bottom:10px"><button class="btn sm ghost" id="tk-back">← My tasks</button></div>';
   html+='<div class="card pad" style="margin-bottom:14px"><div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">'+(t.status==='done'?'<span class="tag t-ok">Done</span>':t.status==='cancelled'?'<span class="tag t-bad">'+(t.approval==='refused'?'Refused':t.approval==='withdrawn'?'Withdrawn':'Cancelled')+'</span>':prop?'<span class="tag t-hold">Waiting for approval</span>':'<span class="tag t-prog">Open</span>')+
-      '<span class="tag '+WT_PRI[t.priority][0]+'">'+WT_PRI[t.priority][1]+' priority</span>'+(t.dueOn?'<span class="tag '+(open&&wtLate(t)?'t-bad':'t-wait')+'">'+(open&&wtLate(t)?'Overdue · ':'Due ')+esc(dOn(t.dueOn))+'</span>':'')+(t.rating?stars(t.rating):'')+'</div>'+
+      '<span class="tag '+WT_PRI[t.priority][0]+'">'+WT_PRI[t.priority][1]+' priority</span>'+(t.dueOn?'<span class="tag '+(open&&wtLate(t)?'t-bad':'t-wait')+'" id="tk-due">'+(open&&wtLate(t)?'Overdue · ':'Due ')+esc(wtDueTxt(t.dueOn,t.dueTime))+'</span>':'')+(wtInLoop(t)?'<span class="tag t-wait">In loop</span>':'')+(t.rating?stars(t.rating):'')+'</div>'+
+    (wtInLoop(t)&&open?'<p class="hint" id="tk-loopme" style="margin:0 0 8px">You are kept in loop on this task: you can read it and comment.</p>':'')+
     (t.details?'<p style="margin:0 0 8px;white-space:pre-wrap">'+esc(t.details)+'</p>':'')+
     (t.kind!=='personal'?'<div class="hint">'+(prop||t.approval==='refused'||t.approval==='withdrawn'?'In the name of':'Given by')+' <b data-person="'+by.id+'" style="cursor:pointer;color:var(--ink)">'+esc(by.name)+'</b> on '+esc(fmtD(t.createdAt))+(maker?' · created by <b data-person="'+maker.id+'" style="cursor:pointer;color:var(--ink)">'+esc(maker.name)+'</b>':'')+(t.editedAt?' · <span id="tk-edited">edited</span>':'')+'</div>':'')+
     (wtDetail.id===id&&(wtDetail.edits||[]).some(x=>!x.event_id)?'<div class="hint" id="tk-wasword" style="margin-top:6px">'+wtDetail.edits.filter(x=>!x.event_id).map(x=>'Before the edit ('+esc(x.what)+', '+esc(x.by)+'): '+esc(x.old)).join('<br>')+'</div>':'')+
@@ -3536,12 +3556,16 @@ function viewTask(id){
       t.people.map(p=>{ const u=user(p.userId), late=open&&p.status==='open'&&wtLate(t,p);
         const st=p.status==='declined'?'<span class="tag t-bad">Declined</span>':p.status==='submitted'?'<span class="tag t-hold">Marked done</span>':p.status==='accepted'?'<span class="tag t-ok">Accepted</span>':(p.returned?'<span class="tag t-hold">Sent back</span>':(t.status==='open'?'<span class="tag t-wait">Working</span>':prop?'<span class="tag t-wait">Not told yet</span>':''));
         return '<div style="padding:11px 16px;border-top:1px solid var(--line)" data-prow="'+u.id+'"><div class="row" style="gap:10px;align-items:flex-start;flex-wrap:wrap">'+avHTML(u,'sm')+'<div style="min-width:0;flex:1"><b data-person="'+u.id+'" style="cursor:pointer">'+esc(u.name)+'</b> '+st+(p.rating?' '+stars(p.rating):'')+
-          (p.part?'<div style="margin-top:2px">'+esc(p.part)+'</div>':'')+(p.dueOn?'<div class="hint">'+(late?'<span style="color:var(--stop)">Overdue · </span>':'Due ')+esc(dOn(p.dueOn))+'</div>':'')+
+          (p.part?'<div style="margin-top:2px">'+esc(p.part)+'</div>':'')+(p.dueOn?'<div class="hint">'+(late?'<span style="color:var(--stop)">Overdue · </span>':'Due ')+esc(wtDueTxt(p.dueOn,p.dueTime))+'</div>':'')+
           (p.status==='declined'&&p.declineWhy?'<div class="hint">“'+esc(p.declineWhy)+'”</div>':'')+(p.submitNote&&p.status!=='open'?'<div class="hint">Note: '+esc(p.submitNote)+'</div>':'')+(p.ratingNote?'<div class="hint">Remark: '+esc(p.ratingNote)+'</div>':'')+
-          (p.extDue&&p.status==='open'?'<div class="hint" style="color:var(--hold)">Asks for time until '+esc(dOn(p.extDue))+' — '+esc(p.extWhy)+'</div>':'')+'</div>'+
+          (p.extDue&&p.status==='open'?'<div class="hint" style="color:var(--hold)">Asks for time until '+esc(wtDueTxt(p.extDue,p.extTime))+' — '+esc(p.extWhy)+'</div>':'')+'</div>'+
           (mine&&open&&p.status==='submitted'?'<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ok" data-acc="'+u.id+'">Accept &amp; rate</button><button class="btn sm" data-ret="'+u.id+'">Send back</button></div>':'')+
           (mine&&open&&p.status==='open'&&p.extDue?'<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ok" data-extok="'+u.id+'">Give time</button><button class="btn sm" data-extno="'+u.id+'">Refuse</button></div>':'')+'</div></div>'; }).join('')+'</div>';
   }
+  // v165 (137): who is kept in loop
+  if(t.kind!=='personal'){ const canLoop=(mine||t.madeBy===ME.id)&&(open||prop), L=t.loop||[];
+    if(L.length||canLoop) html+='<div class="card pad" style="margin-bottom:14px" id="tk-loop"><div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><b style="flex:1">Kept in loop</b>'+(canLoop?'<button class="btn sm" id="tk-loopset">'+(L.length?'Change':'Add people')+'</button>':'')+'</div>'+
+      (L.length?'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'+L.map(u=>'<span class="tag t-wait" data-person="'+esc(u)+'" style="cursor:pointer">'+esc(user(u).name)+'</span>').join('')+'</div><div class="hint" style="margin-top:6px">For reference: they read the task and can comment.'+(prop?' They are told once the task is approved.':'')+'</div>':'<div class="hint" style="margin-top:4px">Nobody. Add people who should follow this task and be able to comment.</div>')+'</div>'; }
   // what I have to do
   if(open&&me&&me.status==='open'){
     const shut=t.kind==='shared'&&t.people.some(p=>p.status==='submitted');
@@ -3556,7 +3580,7 @@ function viewTask(id){
       ?'<div style="margin:0 0 10px;padding:9px 12px;background:var(--surface-2);border-radius:12px" data-com="'+e.id+'"><b style="font-size:13px">'+esc(e.by)+'</b> <span class="hint">'+esc(fmtDT(e.at))+(e.editedAt?' · edited':'')+'</span>'+(wtCanEditCom(e)?' <button type="button" class="btn sm ghost" data-comedit="'+e.id+'" style="padding:0 8px;font-size:12px">Edit</button>':'')+'<div style="white-space:pre-wrap;margin-top:2px">'+wtComHTML(e.detail,e.mentions)+'</div>'+
         ((wtDetail.edits||[]).some(x=>x.event_id===e.id)?'<div class="hint" style="margin-top:4px">'+wtDetail.edits.filter(x=>x.event_id===e.id).map(x=>'Before the edit: '+esc(x.old)).join('<br>')+'</div>':'')+'</div>'
       :'<div class="hint" style="margin:0 0 8px">'+(e.action==='closed'?'<b style="color:var(--ink)">Task closed</b>':'<b style="color:var(--ink)">'+esc(e.by)+'</b> '+esc(WT_ACT[e.action]||e.action))+(e.detail&&e.action!=='created'?' — '+esc(e.detail):'')+' · '+esc(fmtDT(e.at))+'</div>').join(''))+
-    (t.kind==='personal'&&!mine?'':'<textarea id="tk-com" rows="2" maxlength="1000" placeholder="'+(prop||t.kind==='personal'?'Write a comment':'Write a comment. Type @ to name a person; they are told.')+'"></textarea><div id="tk-men"></div><div id="tk-cfiles" style="margin-top:8px"></div><div class="row" style="margin-top:8px"><button class="btn" id="tk-comgo">Add comment</button></div>')+'</div>';
+    (t.kind==='personal'&&!mine?'':(t.kind!=='personal'&&(t.status==='done'||t.status==='cancelled'))?'<p class="hint" id="tk-comshut" style="margin:0">This task is closed, so comments are closed too.</p>':'<textarea id="tk-com" rows="2" maxlength="1000" placeholder="'+(prop||t.kind==='personal'?'Write a comment':'Write a comment. Type @ to name a person; they are told.')+'"></textarea><div id="tk-men"></div><div id="tk-cfiles" style="margin-top:8px"></div><div class="row" style="margin-top:8px"><button class="btn" id="tk-comgo">Add comment</button></div>')+'</div>';
   return html+'</div>';
 }
 function wireTask(v){
@@ -3575,7 +3599,7 @@ function wireTask(v){
   if($('#tk-dfiles',v)) uploader($('#tk-dfiles',v),wtDoneFiles,{mode:'support',label:'Attach proof — photos or files (optional)'});
   if($('#tk-done',v)) $('#tk-done',v).onclick=async()=>{ try{ busy(true); await rpc('wt_submit',{p_task:id,p_note:$('#tk-note',v).value,p_files:filesPayload(wtDoneFiles)}); wtDoneFiles=[]; busy(false); await after('Marked done. '+user(t.createdBy).name+' will accept and rate it.'); }catch(e){ busy(false); fail(e); } };
   if($('#tk-decline',v)) $('#tk-decline',v).onclick=()=>ask({title:'Decline this task',fields:'<label for="ak-why">Why can you not take it?</label><input id="ak-why" type="text" maxlength="300">',go:'Decline',done:'Declined. '+user(t.createdBy).name+' is told.',run:m=>rpc('wt_decline',{p_task:id,p_why:$('#ak-why',m).value})});
-  if($('#tk-ext',v)) $('#tk-ext',v).onclick=()=>ask({title:'Ask for more time',intro:'The due date changes only if '+esc(user(t.createdBy).name)+' agrees.',fields:'<label for="ak-date">New date</label><input id="ak-date" type="date" min="'+esc(DAY())+'"><label for="ak-why" style="margin-top:10px">Why is more time needed?</label><input id="ak-why" type="text" maxlength="300">',go:'Send request',done:'Request sent.',run:m=>rpc('wt_extension_request',{p_task:id,p_new_due:$('#ak-date',m).value||null,p_why:$('#ak-why',m).value})});
+  if($('#tk-ext',v)) $('#tk-ext',v).onclick=()=>ask({title:'Ask for more time',intro:'The due date changes only if '+esc(user(t.createdBy).name)+' agrees.',fields:'<div class="grid g2" style="gap:12px"><div><label for="ak-date">New date</label><input id="ak-date" type="date" min="'+esc(DAY())+'"></div><div><label for="ak-time">New time <span class="hint" style="font-weight:400">optional</span></label><input id="ak-time" type="time"></div></div><label for="ak-why" style="margin-top:10px">Why is more time needed?</label><input id="ak-why" type="text" maxlength="300">',go:'Send request',done:'Request sent.',run:m=>{ const a={p_task:id,p_new_due:$('#ak-date',m).value||null,p_why:$('#ak-why',m).value}, tm=$('#ak-time',m).value||''; if(tm) a.p_new_time=tm; return rpc('wt_extension_request',a); }});
   // the assigner
   $$('[data-acc]',v).forEach(b=>b.onclick=()=>{ let n=0; const who=t.kind==='shared'?'everyone on this task':user(b.dataset.acc).name;
     ask({title:'Accept and rate',intro:'The rating is for '+esc(who)+'.',fields:'<div id="ak-stars" style="font-size:34px;letter-spacing:6px;cursor:pointer;user-select:none;text-align:center"></div><div class="hint" id="ak-lbl" style="text-align:center;min-height:18px"></div><label for="ak-rem" style="margin-top:10px">Remark (optional)</label><input id="ak-rem" type="text" maxlength="500">',go:'Accept',done:'Accepted and rated.',
@@ -3592,11 +3616,16 @@ function wireTask(v){
       open:m=>wtMentionWire($('#ak-com',m),$('#ak-men',m)),
       run:m=>{ const txt=$('#ak-com',m).value, ids=t.kind==='personal'?[]:wtMentionIds(txt), a={p_event:e.id,p_text:txt}; if(ids.length) a.p_mentions=ids; return rpc('wt_comment_edit',a); }}); });
   if($('#tk-edit',v)) $('#tk-edit',v).onclick=()=>ask({title:'Edit the task',intro:wtWordingOpen(t)?(t.kind==='personal'?'':'The wording can be changed for one hour after the task is given. The due date and the priority can be changed any time.'):'The wording is locked: more than one hour has passed. You can still change the due date and the priority.',fields:'<label for="ak-title">Task</label><input id="ak-title" type="text" maxlength="200" value="'+esc(t.title)+'"'+(wtWordingOpen(t)?'':' disabled')+'><label for="ak-det" style="margin-top:10px">Details</label><textarea id="ak-det" rows="2" maxlength="4000"'+(wtWordingOpen(t)?'':' disabled')+'>'+esc(t.details)+'</textarea>'+
-      '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="ak-due">Due date</label><input id="ak-due" type="date" value="'+esc(t.dueOn)+'"></div><div><label for="ak-pri">Priority</label><select id="ak-pri">'+['high','medium','low'].map(k=>'<option value="'+k+'" '+(t.priority===k?'selected':'')+'>'+WT_PRI[k][1]+'</option>').join('')+'</select></div></div>',go:'Save',done:'Saved.',
-    run:m=>rpc('wt_update',{p_task:id,p_title:$('#ak-title',m).value,p_details:$('#ak-det',m).value,p_priority:$('#ak-pri',m).value,p_due:$('#ak-due',m).value||null})});
-  if($('#tk-addp',v)) $('#tk-addp',v).onclick=()=>{ let pid=null; ask({title:'Add a person',intro:t.kind==='single'?'With two people it becomes a shared task: anyone of them marks it done, one rating for both.':'',fields:'<label>Person</label><div id="ak-pick"></div><div id="ak-sel" style="margin-top:6px"></div>'+(t.kind==='split'?'<label for="ak-part" style="margin-top:10px">Their part</label><input id="ak-part" type="text" maxlength="300"><label for="ak-pdue" style="margin-top:10px">Own due date (optional)</label><input id="ak-pdue" type="date" min="'+esc(DAY())+'">':''),go:'Add',done:'Added.',
+      '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="ak-due">Due date</label><input id="ak-due" type="date" value="'+esc(t.dueOn)+'"></div><div><label for="ak-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="ak-time" type="time" value="'+esc(t.dueTime||'')+'"></div></div><div style="margin-top:10px"><label for="ak-pri">Priority</label><select id="ak-pri">'+['high','medium','low'].map(k=>'<option value="'+k+'" '+(t.priority===k?'selected':'')+'>'+WT_PRI[k][1]+'</option>').join('')+'</select></div>',go:'Save',done:'Saved.',
+    run:m=>{ const a={p_task:id,p_title:$('#ak-title',m).value,p_details:$('#ak-det',m).value,p_priority:$('#ak-pri',m).value,p_due:$('#ak-due',m).value||null}, tm=$('#ak-time',m).value||''; if(tm&&!a.p_due) throw new Error('Give a date with the time'); if(tm||t.dueTime) a.p_due_time=tm||null; return rpc('wt_update',a); }});
+  if($('#tk-addp',v)) $('#tk-addp',v).onclick=()=>{ let pid=null; ask({title:'Add a person',intro:t.kind==='single'?'With two people it becomes a shared task: anyone of them marks it done, one rating for both.':'',fields:'<label>Person</label><div id="ak-pick"></div><div id="ak-sel" style="margin-top:6px"></div>'+(t.kind==='split'?'<label for="ak-part" style="margin-top:10px">Their part</label><input id="ak-part" type="text" maxlength="300"><div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="ak-pdue">Own due date (optional)</label><input id="ak-pdue" type="date" min="'+esc(DAY())+'"></div><div><label for="ak-ptime">Own due time (optional)</label><input id="ak-ptime" type="time"></div></div>':''),go:'Add',done:'Added.',
     open:m=>personPicker($('#ak-pick',m),{placeholder:'Search a name or employee ID',exclude:()=>[ME.id].concat(t.people.filter(p=>p.status!=='declined').map(p=>p.userId)),onPick:x=>{ pid=x; $('#ak-sel',m).innerHTML='<span class="tag t-prog">'+esc(user(x).name)+'</span>'; }}),
-    run:m=>{ if(!pid) throw new Error('Choose a person'); return rpc('wt_add_people',{p_task:id,p_people:[{user_id:pid,part:t.kind==='split'?$('#ak-part',m).value:'',due_on:t.kind==='split'?($('#ak-pdue',m).value||''):''}]}); }}); };
+    run:m=>{ if(!pid) throw new Error('Choose a person'); const o={user_id:pid,part:t.kind==='split'?$('#ak-part',m).value:'',due_on:t.kind==='split'?($('#ak-pdue',m).value||''):''}; if(t.kind==='split'){ const tm=$('#ak-ptime',m).value||''; if(tm&&!o.due_on) throw new Error('The own time needs its own date'); if(tm) o.due_time=tm; } return rpc('wt_add_people',{p_task:id,p_people:[o]}); }}); };
+  if($('#tk-loopset',v)) $('#tk-loopset',v).onclick=()=>{ const L=(t.loop||[]).slice();
+    ask({title:'Kept in loop',intro:'People here are told about the task, can read it and comment. They cannot mark it done or change it.',fields:'<div id="ak-lchips"></div><div id="ak-lpick" style="margin-top:8px"></div>',go:'Save',done:'Saved.',
+      open:m=>{ const paint=()=>{ $('#ak-lchips',m).innerHTML=L.length?'<div style="display:flex;gap:6px;flex-wrap:wrap">'+L.map((u,i)=>'<span class="tag t-wait" style="display:inline-flex;gap:6px;align-items:center">'+esc(user(u).name)+' <button type="button" data-lrm="'+i+'" style="border:0;background:none;cursor:pointer;font-size:14px;line-height:1;padding:0" aria-label="Remove">✕</button></span>').join('')+'</div>':'<p class="hint" style="margin:0">Nobody is kept in loop.</p>'; $$('[data-lrm]',m).forEach(b=>b.onclick=()=>{ L.splice(+b.dataset.lrm,1); paint(); }); };
+        paint(); personPicker($('#ak-lpick',m),{placeholder:'Search a person to keep in loop',exclude:()=>[t.createdBy].concat(t.madeBy?[t.madeBy]:[]).concat(t.people.filter(p=>p.status!=='declined').map(p=>p.userId)).concat(L),onPick:x=>{ L.push(x); paint(); }}); },
+      run:()=>rpc('wt_loop_set',{p_task:id,p_users:L})}); };
   if($('#tk-cancel',v)) $('#tk-cancel',v).onclick=()=>ask({title:'Cancel the task',intro:'The task stays on record as cancelled. The people on it are told.',fields:'<label for="ak-why">Why is it cancelled?</label><input id="ak-why" type="text" maxlength="300">',go:'Cancel the task',done:'Cancelled.',run:m=>rpc('wt_cancel',{p_task:id,p_why:$('#ak-why',m).value})});
   // personal
   if($('#tk-pdone',v)) $('#tk-pdone',v).onclick=()=>run('wt_personal_done',{p_task:id,p_done:true},'Done.');
@@ -3638,7 +3667,7 @@ async function askOpen(){
       if(r.data&&r.data.length&&!ask.msgs.length){ ask.msgs=r.data.slice().reverse().map(m=>({role:m.role,text:m.body||'',cards:(m.role==='assistant'&&Array.isArray(m.cards))?m.cards.map(c=>c.type==='task_proposal'?Object.assign({},c,{old:true}):c):[]})); askDraw(); } }catch(_){} }
   setTimeout(()=>{ const i=$('#ask-in'); if(i&&window.innerWidth>640) i.focus(); },50);
 }
-function askClose(){ ask.open=false; if(ask.rec){ try{ ask.rec.stop(); }catch(_){} } const p=$('#ask-panel'); if(p) p.remove(); askPaint(); }
+function askClose(){ ask.open=false; askMicStop(); const p=$('#ask-panel'); if(p) p.remove(); askPaint(); }
 const askText=t=>esc(t).replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
 function askCardHTML(c,mi,ci){
   if(c.type==='task_proposal'){
@@ -3655,7 +3684,7 @@ function askCardHTML(c,mi,ci){
 function askDraw(){
   if(!ask.open) return;
   let p=$('#ask-panel'); if(!p){ p=document.createElement('div'); p.id='ask-panel'; document.body.appendChild(p); }
-  const keep=$('#ask-in',p)?$('#ask-in',p).value:'';
+  const old=$('#ask-in',p), keep=old?old.value:'', sel=old?[old.selectionStart,old.selectionEnd,document.activeElement===old]:null;
   const sug=['What is waiting for me?','What are my tasks due today?','Who is '+(ME.name.split(' ')[0])+'?'];
   p.innerHTML='<div class="ask-h"><b style="flex:1">✦ Ask SETU</b>'+(ask.remaining!=null?'<span class="hint" id="ask-left" style="color:#dbe7f7">'+ask.remaining+' left today</span>':'')+
       '<button type="button" class="ask-x" id="ask-clear" title="Start a new chat">New chat</button><button type="button" class="ask-x" id="ask-close" aria-label="Close">✕</button></div>'+
@@ -3663,8 +3692,11 @@ function askDraw(){
         :'<div class="ask-hello"><b>Namaste '+esc(ME.name.split(' ')[0])+'.</b><br>Ask about people, your tasks or your files — in English, Hindi or Marathi. I can also set up a task for you to confirm.<div style="margin-top:10px;display:flex;flex-direction:column;gap:6px">'+sug.map(x=>'<button type="button" class="ask-card" data-asksug="'+esc(x)+'"><span style="flex:1">'+esc(x)+'</span></button>').join('')+'</div></div>')+
       (ask.busy?'<div class="ask-b ai" id="ask-wait"><span class="spin"></span> Thinking…</div>':'')+'</div>'+
     '<div class="ask-f">'+(askSpeech()?'<select id="ask-lang" title="Language you will speak">'+ASK_LANG.map(l=>'<option value="'+l[0]+'" '+(askLang()===l[0]?'selected':'')+'>'+l[1]+'</option>').join('')+'</select><button type="button" id="ask-mic" class="'+(ask.listening?'on':'')+'" title="Speak" aria-label="Speak">🎤</button>':'')+
-      '<input id="ask-in" type="text" maxlength="1000" placeholder="'+(ask.listening?'Listening…':'Type your question')+'" autocomplete="off"><button type="button" id="ask-send" class="btn primary sm" '+(ask.busy?'disabled':'')+'>Send</button></div>';
-  $('#ask-in',p).value=keep;
+      '<textarea id="ask-in" rows="1" maxlength="1000" placeholder="'+(ask.listening?'Listening… tap the mic to stop':'Type your question')+'" autocomplete="off"></textarea><button type="button" id="ask-send" class="btn primary sm" '+(ask.busy?'disabled':'')+'>Send</button></div>';
+  $('#ask-in',p).value=keep; askGrow();
+  if(sel){ try{ const i=$('#ask-in',p); if(sel[2]) i.focus(); i.setSelectionRange(sel[0],sel[1]); }catch(_){} }
+  $('#ask-in',p).addEventListener('input',e=>{ askGrow(); askMicAnchor(true); });
+  ['click','keyup','touchend'].forEach(k=>$('#ask-in',p).addEventListener(k,()=>askMicAnchor(false)));
   const m=$('#ask-m',p); m.scrollTop=m.scrollHeight;
   $('#ask-close',p).onclick=askClose;
   $('#ask-clear',p).onclick=async()=>{ if(!ask.msgs.length) return; try{ await rpc('ai_history_clear'); ask.msgs=[]; askDraw(); }catch(e){ fail(e); } };
@@ -3684,18 +3716,50 @@ function askDraw(){
   const lang=$('#ask-lang',p); if(lang) lang.onchange=()=>{ try{ localStorage.setItem('setu-ask-lang',lang.value); }catch(_){} };
   const mic=$('#ask-mic',p); if(mic) mic.onclick=askMic;
 }
-function askMic(){
-  const SR=askSpeech(); if(!SR) return;
-  if(ask.listening&&ask.rec){ try{ ask.rec.stop(); }catch(_){} return; }
-  const rec=new SR(); ask.rec=rec; rec.lang=askLang(); rec.interimResults=true; rec.continuous=false; rec.maxAlternatives=1;
-  rec.onstart=()=>{ ask.listening=true; askDraw(); };
-  rec.onresult=e=>{ let t=''; for(let i=0;i<e.results.length;i++) t+=e.results[i][0].transcript; const inp=$('#ask-in'); if(inp) inp.value=t; };
-  rec.onerror=e=>{ ask.listening=false; askDraw(); const c=e&&e.error; toast(c==='not-allowed'||c==='service-not-allowed'?'Allow the microphone for SETU to speak your question.':c==='no-speech'?'I did not hear anything. Tap the mic and speak.':'The mic could not be used here. Please type your question.','bad'); };
-  rec.onend=()=>{ ask.listening=false; ask.rec=null; askDraw(); const i=$('#ask-in'); if(i) i.focus(); };
-  try{ rec.start(); }catch(e){ ask.listening=false; toast('The mic could not be used here. Please type your question.','bad'); }
+/* v165: the mic keeps listening until the person taps it again (before, it stopped at the first pause).
+   What is spoken goes in at the cursor, between what is already typed (pre) and what follows (post), so the
+   person can tap anywhere in the box and correct a word like normal typing; nothing already there is rewritten.
+   Phones end a listening session by themselves after a silence — we start the next one quietly. */
+const askMicS={want:false,pre:'',post:'',fin:'',drop:0,len:0,caret:-1,t0:0,quick:0};
+function askGrow(){ const i=$('#ask-in'); if(!i) return; i.style.height='auto'; i.style.height=Math.min(i.scrollHeight+2,132)+'px'; }
+function askMicJoin(a,b){ a=a||''; b=(b||'').replace(/^\s+/,''); if(!b) return a; return a+(a&&!/\s$/.test(a)?' ':'')+b; }
+function askMicPut(interim){ const i=$('#ask-in'); if(!i) return; const mid=askMicJoin(askMicS.pre,askMicS.fin+(interim||''));
+  i.value=(mid+(askMicS.post&&mid&&!/^\s/.test(askMicS.post)&&!/\s$/.test(mid)?' ':'')+askMicS.post).slice(0,1000); askMicS.caret=mid.length;
+  try{ i.setSelectionRange(mid.length,mid.length); }catch(_){} askGrow(); }
+// the person typed, or moved the cursor: from now on speech goes in at the new place
+function askMicAnchor(typed){ if(!askMicS.want) return; const i=$('#ask-in'); if(!i) return; const c=i.selectionStart==null?i.value.length:i.selectionStart;
+  if(!typed&&c===askMicS.caret) return;
+  askMicS.pre=i.value.slice(0,c); askMicS.post=i.value.slice(i.selectionEnd==null?c:i.selectionEnd); askMicS.fin=''; askMicS.drop=askMicS.len; askMicS.caret=c; }
+function askMicStop(){ askMicS.want=false; if(ask.rec){ try{ ask.rec.stop(); }catch(_){} } if(ask.listening){ ask.listening=false; askDraw(); } }
+function askMicRun(){
+  const SR=askSpeech(); if(!SR||!askMicS.want) return;
+  const rec=new SR(); ask.rec=rec; rec.lang=askLang(); rec.interimResults=true; rec.maxAlternatives=1;
+  rec.continuous=!/Android/i.test(navigator.userAgent||'');     // Android repeats earlier words in one long session, so there it is one phrase per session, restarted by us
+  askMicS.fin=''; askMicS.drop=0; askMicS.len=0; askMicS.t0=Date.now();
+  rec.onstart=()=>{ if(!ask.listening){ ask.listening=true; askDraw(); } };
+  rec.onresult=e=>{ if(ask.rec!==rec) return; let fin='', it=''; for(let k=askMicS.drop;k<e.results.length;k++){ const r=e.results[k], tx=r[0].transcript; if(r.isFinal) fin=askMicJoin(fin,tx); else it+=tx; }
+    askMicS.len=e.results.length; askMicS.fin=fin; askMicPut(it?(fin?' ':'')+it.replace(/^\s+/,''):''); };
+  rec.onerror=e=>{ const c=e&&e.error; if(c==='no-speech'||c==='aborted') return;      // a silence is not a stop: onend starts the next session
+    askMicS.want=false; toast(c==='not-allowed'||c==='service-not-allowed'?'Allow the microphone for SETU to speak your question.':c==='network'?'The mic needs the internet. Check the connection and tap the mic again.':'The mic could not be used here. Please type your question.','bad'); };
+  rec.onend=()=>{ if(ask.rec!==rec) return; ask.rec=null;
+    askMicS.pre=askMicJoin(askMicS.pre,askMicS.fin); askMicS.fin=''; askMicS.drop=0; askMicS.len=0;      // keep what was heard
+    askMicS.quick=Date.now()-askMicS.t0<1200?askMicS.quick+1:0;
+    if(askMicS.want&&ask.open&&!document.hidden&&askMicS.quick<4){ setTimeout(()=>{ if(askMicS.want&&ask.open&&!ask.rec) askMicRun(); },250); return; }
+    if(askMicS.want&&askMicS.quick>=4) toast('The mic keeps stopping on this phone. Tap it to speak again.','bad');
+    askMicS.want=false; ask.listening=false; askDraw(); };
+  try{ rec.start(); }catch(e){ askMicS.want=false; ask.listening=false; askDraw(); toast('The mic could not be used here. Please type your question.','bad'); }
 }
+function askMic(){
+  if(!askSpeech()) return;
+  if(askMicS.want||ask.listening){ askMicStop(); const i=$('#ask-in'); if(i&&window.innerWidth>640) i.focus(); return; }
+  const i=$('#ask-in'), v=i?i.value:'', on=i&&document.activeElement===i, c=on&&i.selectionStart!=null?i.selectionStart:v.length, c2=on&&i.selectionEnd!=null?i.selectionEnd:c;
+  askMicS.want=true; askMicS.quick=0; askMicS.pre=v.slice(0,c); askMicS.post=v.slice(c2); askMicS.caret=c;
+  askMicRun();
+}
+document.addEventListener('visibilitychange',()=>{ if(document.hidden&&askMicS.want) askMicStop(); });
 async function askSend(text){
   text=String(text||'').trim(); if(!text||ask.busy) return;
+  askMicStop();
   const history=ask.msgs.filter(m=>!m.err).slice(-8).map(m=>({role:m.role,text:m.text}));
   ask.msgs.push({role:'user',text}); ask.busy=true; const inp=$('#ask-in'); if(inp) inp.value=''; askDraw();
   let out;
