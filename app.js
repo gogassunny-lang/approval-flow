@@ -50,8 +50,11 @@ function indexStations(){ byCode.clear(); byName.clear();
 
 let skipPop=false;   // set when a dialog rewinds its own history entry, so the router ignores that one pop
 /* ---------- toast / modal ---------- */
-function toast(m,k){const t=document.createElement('div');t.className='toast '+(k||'');t.textContent=m;$('#toasts').appendChild(t);
-  setTimeout(()=>{t.style.transition='opacity .3s';t.style.opacity='0';setTimeout(()=>t.remove(),320)},3600)}
+function toast(m,k){ const box=$('#toasts'), key=(k||'')+'|'+m;
+  let t=Array.from(box.children).find(x=>x._key===key);      // v168: tapping a button many times shows the message once
+  if(!t){ t=document.createElement('div'); t.className='toast '+(k||''); t.textContent=m; t._key=key; box.appendChild(t); while(box.children.length>3) box.firstChild.remove(); }
+  clearTimeout(t._t1); clearTimeout(t._t2); t.style.transition=''; t.style.opacity='1';
+  t._t1=setTimeout(()=>{ t.style.transition='opacity .3s'; t.style.opacity='0'; t._t2=setTimeout(()=>t.remove(),320); },3200); }
 function modal({title,body,footer,cls,onOpen,sticky}){
   const v=document.createElement('div');v.className='veil';
   v.innerHTML='<div class="modal '+(cls||'')+'"><div class="h"><h3>'+esc(title)+'</h3>'+(sticky?'':'<button class="btn ghost sm" data-x>Close</button>')+'</div>'+
@@ -77,7 +80,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v167';
+const APP_VER='v168';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -132,13 +135,18 @@ function showSplash(msg){
       +'<div style="font-weight:800;letter-spacing:.34em;font-size:26px;margin-bottom:16px">S E T U</div>'
       +'<div style="display:flex;align-items:center;gap:9px;justify-content:center;opacity:.92">'
       +'<span class="spin" style="border-color:rgba(255,255,255,.35);border-top-color:#fff"></span>'
-      +'<span id="splash-msg" style="font-size:14px"></span></div></div>';
+      +'<span id="splash-msg" style="font-size:14px"></span></div>'
+      +'<div id="splash-sec" style="font-size:13px;opacity:.8;margin-top:10px;font-variant-numeric:tabular-nums"></div></div>';
     document.body.appendChild(v);
+    // v168: a running count of seconds, so the person sees it is working and how long it took
+    showSplash._t0=Date.now(); clearInterval(showSplash._iv);
+    const tick=()=>{ const e=document.getElementById('splash-sec'); if(!e) return clearInterval(showSplash._iv); const n=Math.floor((Date.now()-showSplash._t0)/1000); e.textContent=n+' s'+(n>=8?' · a slow connection — keep this open':''); };
+    tick(); showSplash._iv=setInterval(tick,1000);
   }
   const m=document.getElementById('splash-msg'); if(m) m.textContent=msg||'Signing you in…';
   v.style.display='grid'; v.style.opacity='1';
 }
-function hideSplash(){ const v=document.getElementById('splash'); if(!v) return;
+function hideSplash(){ const v=document.getElementById('splash'); if(!v) return; clearInterval(showSplash._iv);
   v.style.opacity='0'; setTimeout(()=>{ const x=document.getElementById('splash'); if(x) x.remove() },260); }
 
 /* ============================================================
@@ -829,7 +837,8 @@ async function parseCngGRN(blob){
 const extOf=n=>(String(n).split('.').pop()||'').toLowerCase();
 const IMG_EXT=['jpg','jpeg','png','webp','heic','heif'], DOC_EXT=['pdf','xlsx','xls','csv','docx','doc'];
 const kindOf=n=>{const e=extOf(n);return e==='pdf'?'pdf':(['xlsx','xls','csv'].includes(e)?'xls':(['docx','doc'].includes(e)?'doc':(IMG_EXT.includes(e)?'img':'oth')))};
-const MAXMB=12;                       // a PDF, Excel or Word file, as uploaded
+const MAXMB=50;                       // a PDF, Excel or Word file, as uploaded (v168 / 141: was 12)
+const PARSE_MAXMB=20;                 // bigger than this the browser does not try to read the document's fields
 const IMG_EDGE=1600, IMG_QUALITY=0.72; // photos are shrunk to this before they leave the phone
 const SUPPORT_MAX=10;                  // supporting files per request
 const MIME={pdf:'application/pdf',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',xls:'application/vnd.ms-excel',
@@ -858,7 +867,8 @@ async function uploadFile(file,kind){
   const safe=file.name.replace(/[^\w.\-]+/g,'_').slice(-80);
   const path=ME.id+'/'+uid()+'-'+safe;
   const {error}=await SB.storage.from('documents').upload(path,file,{contentType:MIME[extOf(file.name)]||file.type,upsert:false});
-  if(error){ if(/row-level security|policy/i.test(error.message||'')) throw new Error('The file could not be added. You may have reached today’s limit of files — try again tomorrow, or tell the super admin.'); throw error; }
+  if(error){ if(/exceeded the maximum allowed size|too large|413|payload/i.test((error.message||'')+' '+(error.statusCode||'')+' '+(error.error||''))) throw new Error('This file is too large for the storage. A file can be up to '+MAXMB+' MB.');
+    if(/row-level security|policy/i.test(error.message||'')) throw new Error('The file could not be added. You may have reached today’s limit of files — try again tomorrow, or tell the super admin.'); throw error; }
   // v132: photos get a ~240px list thumbnail in the background (lists never download the full photo)
   if(kindOf(file.name)==='img'&&/\.jpg$/i.test(path)) (async()=>{ try{ const tb=await downscaleToJpeg(file,240,0.7); if(tb) await SB.storage.from('documents').upload(thumbOf(path),tb,{contentType:'image/jpeg',upsert:false}); }catch(e){} })();
   return {id:uid(),name:file.name,path,size:file.size,kind:kind||'primary',original};
@@ -880,20 +890,23 @@ function uploader(mount,list,opts){
         '<div style="min-width:0;flex:1"><div style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(f.name)+'</div>'+
         '<div class="hint">'+kb(f.size)+(f.original&&f.original>f.size*1.5?' · shrunk from '+kb(f.original):'')+' · uploaded</div></div>'+
         '<button class="btn sm" data-v="'+f.id+'">View</button><button class="btn sm" data-rm="'+f.id+'">Remove</button></div>').join('')+'</div>'+
-      (support&&list.length?'<div class="hint">'+list.length+' of '+SUPPORT_MAX+' files · '+kb(total)+' in total</div>':'');
+      (!opts.single&&list.length&&(!support||list.length<SUPPORT_MAX)?'<button type="button" class="btn sm" data-more style="margin-top:8px">＋ Add another file</button>':'')+
+      (support&&list.length?'<div class="hint" style="margin-top:6px">'+list.length+' of '+SUPPORT_MAX+' files · '+kb(total)+' in total'+(list.length<SUPPORT_MAX?' · you can add more':'')+'</div>':'');
     const inp=$('input',mount), drop=$('.drop',mount);
-    drop.onclick=()=>inp.click();
+    drop.onclick=()=>inp.click(); { const mb=$('[data-more]',mount); if(mb) mb.onclick=()=>inp.click(); }
     drop.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();inp.click()}};
     inp.onchange=async e=>{
       const fs=Array.from(e.target.files||[]); inp.value='';
-      drop.classList.add('busy'); drop.innerHTML='<span class="spin"></span> Uploading…';
+      const big=fs.some(f=>f.size>8*1048576);
+      drop.classList.add('busy'); drop.innerHTML='<span class="spin"></span> Uploading…'+(big?' a large file can take a minute — keep this page open':'');
       for(const file of fs){
         const ext=extOf(file.name), isImg=IMG_EXT.includes(ext)||/^image\//.test(file.type);
         if(!allowed.includes(ext)&&!(support&&isImg)){toast(file.name+(support?' is not a photo, PDF, Excel or Word file.':' is not a PDF, Excel or Word file.'),'bad');continue}
-        if(!isImg&&file.size>MAXMB*1048576){toast(file.name+' is over '+MAXMB+' MB.','bad');continue}
+        if(!isImg&&file.size>MAXMB*1048576){toast(file.name+' is '+(file.size/1048576).toFixed(0)+' MB. A file can be up to '+MAXMB+' MB.','bad');continue}
         if(support&&list.length>=SUPPORT_MAX){toast('Limit is '+SUPPORT_MAX+' supporting files per request.','bad');break}
         if(opts.single&&list.length>=1){toast('One ERP document per request. Anything else goes under supporting documents.','bad');break}
-        try{ const rec=await uploadFile(file,support?'support':'primary'); rec._blob=file; list.push(rec); if(opts.onFile) await opts.onFile(file,rec) }
+        try{ const rec=await uploadFile(file,support?'support':'primary'); rec._blob=file; list.push(rec);
+          if(opts.onFile){ if(file.size>PARSE_MAXMB*1048576) toast('That is a large file, so its details are not read automatically. Please fill them in by hand.','ok'); else await opts.onFile(file,rec); } }
         catch(err){ fail(err) }
       }
       drop.classList.remove('busy'); paint(); if(opts.onChange)opts.onChange(list);
@@ -1099,9 +1112,26 @@ async function doSignOut(){ try{ askReset(); }catch(_){} try{ recStop(); }catch(
 }
 $('#signout').onclick=doSignOut;
 
+// v168: after the first screen — every other file, then the meetings. The page says so until it is done.
+let bootT0=0, bootMs=0, bootIv=0;
+function bootBarHTML(){ return DB.flowsPartial?'<div class="banner" id="boot-bar" style="margin-bottom:12px"><div><span class="spin" style="vertical-align:-3px;margin-right:8px"></span><b>Your own files are ready.</b> Loading all the other files… <span id="boot-sec" class="num">'+Math.floor((Date.now()-bootT0)/1000)+' s</span></div></div>':''; }
+async function bootRest(){
+  clearInterval(bootIv); bootIv=setInterval(()=>{ const e=document.getElementById('boot-sec'); if(e) e.textContent=Math.floor((Date.now()-bootT0)/1000)+' s'; if(!DB.flowsPartial) clearInterval(bootIv); },1000);
+  for(let i=0;i<3&&DB.flowsPartial;i++){
+    try{ await Promise.all([loadFlows(),loadAmends()]); DB.flowsPartial=false; }
+    catch(e){ await new Promise(r=>setTimeout(r,4000)); }
+  }
+  DB.flowsPartial=false; clearInterval(bootIv); lastLoadAt=Date.now();
+  loadMeetings().catch(()=>{}).then(()=>{ if(ROUTE.name==='meetings'&&!typingInView()) render(); });
+  paintNav(); if(!$('.veil')&&!typingInView()) render(); else { const b=document.getElementById('boot-bar'); if(b) b.remove(); }
+  bootStamp(Date.now()-bootT0);
+}
+function bootStamp(allMs){ const cr=document.querySelector('.side-foot .credit'); if(!cr||!bootMs) return; let e=document.getElementById('boot-stamp'); if(!e){ cr.insertAdjacentHTML('beforeend',' <span id="boot-stamp" style="opacity:.7"></span>'); e=document.getElementById('boot-stamp'); }
+  const s=x=>(x/1000).toFixed(1)+' s'; e.textContent='· opened in '+s(bootMs)+(allMs?' (all files '+s(allMs)+')':''); }
 async function enter(session){
   if(session&&session.user&&session.user.email) AUTH_EMAIL=session.user.email;
   DB.views=null; DB.viewsOff=false; afView='';
+  DB.flowsPartial=false; clearInterval(bootIv); bootMs=0;
   showSplash('Signing you in…');
   try{
     ME={id:session.user.id};
@@ -1112,7 +1142,17 @@ async function enter(session){
     await load(['people']);
     if(!ME.name){ toast('Your directory entry has not been created yet. Try again in a moment.','bad'); hideSplash(); busy(false); return }
     if(!ME.active){ toast('This account is switched off. Ask an administrator.','bad'); await SB.auth.signOut(); hideSplash(); busy(false); return }
-    await Promise.all([load(['legacy','flows','gate','notif','wtasks','meet'].filter(k=>k!=='gate'||gateScopeOnly())), loadFun()]);   // gate-only: legacy = only the requisitions they are on (RLS); fun = one tiny read
+    // v168: the first screen needs only this person's own desk. Their own PO / WO files are fetched by id (a small read);
+    // every other file, and the meetings, arrive behind the first screen. Gate-only accounts were already loaded this way.
+    let mineIds=null;
+    if(!gateScopeOnly()){ try{ const x=await SB.rpc('flow_my_ids'); if(!x.error&&Array.isArray(x.data)) mineIds=x.data.slice(0,200); }catch(_){} }
+    if(mineIds){
+      DB.flowsPartial=true; bootT0=showSplash._t0||Date.now();
+      await Promise.all([load(['legacy','notif','wtasks']), mineIds.length?loadFlowsSome(mineIds):Promise.resolve(), loadFun()]);
+    } else {
+      await Promise.all([load(['legacy','flows','gate','notif','wtasks','meet'].filter(k=>k!=='gate'||gateScopeOnly())), loadFun()]);   // gate-only: legacy = only the requisitions they are on (RLS); fun = one tiny read
+    }
+    bootMs=Date.now()-(showSplash._t0||Date.now());
     $('#signin').classList.add('hide'); $('#app').classList.remove('hide');
     $('#me-av').textContent=inits(ME.name); $('#me-name').textContent=ME.name; $('#me-role').textContent=ME.role;
     pushRegister();
@@ -1130,6 +1170,8 @@ async function enter(session){
     if(pubTag){ const id=decodeURIComponent(pubTag); setTimeout(()=>{ if(canUseGaruda()) cngTagPanel(id); else garPublicView(id); },500); }
     Promise.resolve(SB.rpc('record_login')).catch(()=>{});                             // stamp the login once the app is visible (builder isn't a real Promise)
     if(!gateScopeOnly()) load(['gate']).then(()=>reloadSoon(['gate'])).catch(()=>{});   // stream gate passes in behind the first screen
+    if(DB.flowsPartial) bootRest();
+    bootStamp();
     const incomplete=()=>!ME.role||(!ME.admin&&(!ME.dept||DB.departments.indexOf(ME.dept)<0));
     // gate-only accounts don't approve anything: no PIN, no directory-completion nag, no pending-work popup
     try{ const mc=await SB.rpc('my_must_change'); if(!mc.error) ME.mustChange=!!mc.data; }catch(_){}   // 123: the flag is no longer on the shared profile row
@@ -1560,9 +1602,16 @@ function pinDialog(){
     footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="ps">Save PIN</button>',
     onOpen:(v,close)=>{
       const code=wirePinBoxes(v,'pb',()=>$('#ps',v).click());
+      let saving=false;
       $('#ps',v).onclick=async()=>{
-        try{ await rpc('set_pin',{p_pin:code()}); await reload(); close(); toast('PIN set for today.','ok') }
-        catch(e){ $('#pe',v).textContent=(e.message||'').replace(/^.*?: /,'') }
+        if(saving) return; const btn=$('#ps',v), pin=code();          // v168: any number of taps = one save, one message
+        if(!/^\d{4}$/.test(pin)) return $('#pe',v).textContent='Enter all four digits.';
+        saving=true; btn.disabled=true; btn.textContent='Saving…'; $('#pe',v).textContent='';
+        try{ await rpc('set_pin',{p_pin:pin});
+          // the PIN is saved: mark it here and close at once (before v168 the whole app was loaded again first)
+          const today=DAY(); ME.pinDate=today; const me=DB.users.find(u=>u.id===ME.id); if(me) me.pinDate=today;
+          close(); paintPin(); toast('PIN set for today.','ok'); if(!typingInView()) render(); }
+        catch(e){ saving=false; btn.disabled=false; btn.textContent='Save PIN'; $('#pe',v).textContent=(e.message||'').replace(/^.*?: /,'') }
       };
     }});
 }
@@ -1786,7 +1835,7 @@ function render(){
   const appEl=document.getElementById('app'); if(appEl) appEl.classList.toggle('garuda-mode', ROUTE.name==='garuda');
   if(ROUTE.name==='garuda'&&ROUTE.id&&GAR_NAV().some(c=>c[0]===ROUTE.id)){ garudaTab=ROUTE.id; ROUTE={name:'garuda'}; paintNav(); }   // #garuda/inward, #garuda/approvals …
   const v=$('#view');
-  try{ const dr=draftsTake(v); renderRoute(v); draftsPut(v,dr); hierNudge(v); askPaint(); if(FUN.thought&&(ROUTE.name==='dash'||ROUTE.name==='gate')) v.insertAdjacentHTML('afterbegin',funThoughtHTML()); }
+  try{ const dr=draftsTake(v); renderRoute(v); if(DB.flowsPartial&&ROUTE.name!=='garuda') v.insertAdjacentHTML('afterbegin',bootBarHTML()); draftsPut(v,dr); hierNudge(v); askPaint(); if(FUN.thought&&(ROUTE.name==='dash'||ROUTE.name==='gate')) v.insertAdjacentHTML('afterbegin',funThoughtHTML()); }
   catch(e){ console.error(e); v.innerHTML='<div class="card pad"><h3>This page could not be drawn</h3><p class="hint" style="margin-top:6px">Something on this page is unexpected. Go back and try again; if it keeps happening, tell the super admin which page.</p><div class="hint" style="margin-top:8px;font-size:11px">'+esc(String((e&&e.message)||e))+'</div><button class="btn sm" style="margin-top:10px" onclick="go({name:\'dash\'})">Back to dashboard</button></div>'; }
 }
 function renderRoute(v){
@@ -6809,6 +6858,7 @@ const flowActLabel=s=>({initiate:'Submit & sign',upload:'Upload & sign',approve:
 /* left: the read-only stage/step timeline. right: the current person's options. */
 function viewFlowDetail(id){
   const f=DB.flows.find(x=>x.id===id);
+  if(!f&&DB.flowsPartial){ head('Opening the file…',''); return '<div class="card pad"><span class="spin" style="vertical-align:-3px;margin-right:8px"></span>This file is still loading. It will open by itself in a moment.</div>'; }
   if(!f){ head('Flow','Not found'); return '<div class="card pad">This flow could not be found.</div>'; }
   head(flowRemark(f)||f.ref,(flowRemark(f)?f.ref+' · ':'')+'Fixed flow · '+flowHeadLabelF(f)+' · '+f.division+(f.title?' · '+f.title:''));
   let left='<div class="row" style="margin-bottom:12px;flex-wrap:wrap;gap:6px"><button class="btn sm" id="fl-back">← Back</button><span style="margin-left:auto">'+flowStatusTag(f)+'</span>'+
