@@ -80,7 +80,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v168';
+const APP_VER='v169';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -1112,6 +1112,19 @@ async function doSignOut(){ try{ askReset(); }catch(_){} try{ recStop(); }catch(
 }
 $('#signout').onclick=doSignOut;
 
+// v169: the first-screen read of a person's own PO / WO files. Asked for in small groups, because a busy approver is on
+// a hundred or more files and one request naming them all (and all their steps) is too long for the server — that broke
+// sign-in for busy people on v168. Only the people on the LIVE steps are fetched here; the full read follows at once.
+async function loadFlowsDesk(ids){
+  const chunk=(a,n)=>{ const o=[]; for(let i=0;i<a.length;i+=n) o.push(a.slice(i,i+n)); return o; };
+  const many=async(table,col,list,size,order,asc)=>{ const parts=await Promise.all(chunk(list,size).map(c=>{ let q=SB.from(table).select('*').in(col,c); if(order) q=q.order(order,{ascending:asc!==false}); return q; }));
+    const bad=parts.find(x=>x.error); if(bad) throw bad.error; return parts.reduce((a,x)=>a.concat(x.data||[]),[]); };
+  const [freq,fsteps,ffiles,faudit]=await Promise.all([many('flow_requests','id',ids,40),many('flow_steps','request_id',ids,40,'pos'),many('flow_files','request_id',ids,40,'created_at'),many('flow_audit','request_id',ids,40,'created_at',false)]);
+  fsteps.sort((a,b)=>a.pos-b.pos);
+  const live=fsteps.filter(x=>x.status==='pending').map(x=>x.id);
+  const factors=live.length?await many('flow_step_actors','step_id',live,60):[];
+  DB.flows=buildFlows(freq,fsteps,factors,ffiles,faudit).sort((a,b)=>b.createdAt-a.createdAt);
+}
 // v168: after the first screen — every other file, then the meetings. The page says so until it is done.
 let bootT0=0, bootMs=0, bootIv=0;
 function bootBarHTML(){ return DB.flowsPartial?'<div class="banner" id="boot-bar" style="margin-bottom:12px"><div><span class="spin" style="vertical-align:-3px;margin-right:8px"></span><b>Your own files are ready.</b> Loading all the other files… <span id="boot-sec" class="num">'+Math.floor((Date.now()-bootT0)/1000)+' s</span></div></div>':''; }
@@ -1146,9 +1159,13 @@ async function enter(session){
     // every other file, and the meetings, arrive behind the first screen. Gate-only accounts were already loaded this way.
     let mineIds=null;
     if(!gateScopeOnly()){ try{ const x=await SB.rpc('flow_my_ids'); if(!x.error&&Array.isArray(x.data)) mineIds=x.data.slice(0,200); }catch(_){} }
-    if(mineIds){
+    let fast=false;
+    if(mineIds&&mineIds.length<=120){       // v169: the quick way only for a desk of ordinary size, and never fatal
+      try{ if(mineIds.length) await loadFlowsDesk(mineIds); else DB.flows=[]; fast=true; }catch(_){ fast=false; DB.flows=[]; }
+    }
+    if(fast){
       DB.flowsPartial=true; bootT0=showSplash._t0||Date.now();
-      await Promise.all([load(['legacy','notif','wtasks']), mineIds.length?loadFlowsSome(mineIds):Promise.resolve(), loadFun()]);
+      await Promise.all([load(['legacy','notif','wtasks']), loadFun()]);
     } else {
       await Promise.all([load(['legacy','flows','gate','notif','wtasks','meet'].filter(k=>k!=='gate'||gateScopeOnly())), loadFun()]);   // gate-only: legacy = only the requisitions they are on (RLS); fun = one tiny read
     }
@@ -1181,7 +1198,10 @@ async function enter(session){
     else if(incomplete()) setTimeout(profileDialog,400);
     else if(!pinOK(ME)) setTimeout(pinDialog,450);
     else setTimeout(pendingPopup,500);
-  }catch(e){ hideSplash(); fail(e) } finally { busy(false) }
+  }catch(e){ hideSplash(); DB.flowsPartial=false; fail(e);
+    // v169: if the app could not open, show a working sign-in card (v168 could leave it without its boxes)
+    try{ if($('#app').classList.contains('hide')){ $('#signin').classList.remove('hide'); Promise.resolve(paintSignIn()).then(()=>siErr('SETU could not open just now. Check the connection and sign in again.')).catch(()=>{}); } }catch(_){} }
+  finally { busy(false) }
 }
 /* a nudge on sign-in listing whatever is actually waiting on this person */
 function pendingPopup(){
