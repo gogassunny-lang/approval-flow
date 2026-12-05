@@ -80,7 +80,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v172';
+const APP_VER='v173';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -249,7 +249,7 @@ async function loadPeople(){
   DB.org=opt(10)[0]||{hier_compulsory:false}; DB.orgReady=!!(r[10]&&!r[10].error); DB.aiReady=DB.orgReady&&typeof DB.org.ai_enabled==='boolean'; DB.numReady=!!(r[11]&&!r[11].error);
   DB.users=prof.map(p=>({id:p.id,name:p.name,email:p.email,empId:p.emp_id||'',role:p.role||'',phone:p.phone||'',photo:p.photo||'',location:p.location||'',handles:p.handles||'',hierFinal:!!p.hier_final,noSenior:!!p.no_senior,aiOn:!!p.ai_on,canRecord:!!p.can_record,joinedOn:p.joined_on||'',division:p.division||'',dept:p.dept||'',assistsId:p.assists_id||null,
     admin:p.is_admin,owner:!!p.is_owner,manager:p.is_manager,seeAll:p.see_all,gateman:!!p.gateman,gateOnly:!!p.gate_only,hrHead:!!p.hr_head,active:p.active,mustChange:!!p.must_change_password,pages:Array.isArray(p.pages)?p.pages:null,
-    canCreateUsers:!!p.can_create_users,canManageUsers:!!p.can_manage_users,unit:p.unit||'',deptsVisible:Array.isArray(p.depts_visible)?p.depts_visible:[],garudaAccess:!!p.garuda_access,garudaStore:!!p.garuda_store,garudaSite:!!p.garuda_site,cngPo:!!p.cng_po,canReq:p.can_requisition!==false,garudaPages:Array.isArray(p.garuda_pages)?p.garuda_pages:null,reqAccounts:!!p.req_accounts,
+    canCreateUsers:!!p.can_create_users,canManageUsers:!!p.can_manage_users,unit:p.unit||'',deptsVisible:Array.isArray(p.depts_visible)?p.depts_visible:[],garudaAccess:!!p.garuda_access,garudaStore:!!p.garuda_store,garudaSite:!!p.garuda_site,cngPo:!!p.cng_po,cngIndent:!!p.cng_indent,canReq:p.can_requisition!==false,garudaPages:Array.isArray(p.garuda_pages)?p.garuda_pages:null,reqAccounts:!!p.req_accounts,
     managerId:p.manager_id,managerConfirmed:p.manager_confirmed,pinDate:p.pin_date,
     stats:{lastLogin:ts(p.last_login),logins:p.logins||0,activeMs:Number(p.active_ms)||0,daily:{}}}));
   DB.templates=tpl.map(t=>({id:t.id,name:t.name,ownerId:t.owner_id,shared:t.shared,steps:t.steps||[],createdAt:ts(t.created_at)}));
@@ -2092,6 +2092,7 @@ function rightCol(){
     if(draft.f.department==='CNG'){
       return '<div class="card pad"><h3>Fixed approval flow</h3>'+
         '<p class="hint" style="margin-top:5px">This is a <b>CNG</b> indent, so it follows the company\'s fixed <b>CNG</b> approval flow — indent approval, PO/WO approval, then GRN. You do not pick approvers here.</p>'+
+        (!(ME.owner||ME.cngIndent)?'<div class="banner hold" style="margin-top:10px"><div><b>You are not allowed to raise a CNG indent.</b><div class="hint" style="color:var(--hold)">An admin can allow it for you: People → your name → “Can raise CNG indent”.</div></div></div>':'')+
         (CNG_SUBS.indexOf(draft.f.division)>-1?'<div class="hint" style="margin-top:8px">Sub-division: <b>'+esc(draft.f.division)+'</b>. It decides who approves the GRN of every PO / WO under this indent.</div>'
           :'<div class="banner hold" style="margin-top:10px"><div><b>Choose the sub-division.</b><div class="hint" style="color:var(--hold)">Logistics, Operations, Maintenance, Project or Electrical — it decides who approves the GRN.</div></div></div>')+
         '<div class="hint" style="margin-top:10px">When you send it, the whole chain is built automatically and step 1 is signed with your daily PIN. Each approver can Approve or Hold; a Hold pauses it in place until it is resumed.</div></div>';
@@ -4747,7 +4748,8 @@ function wirePeople(v){
         (GRANTS_ROLES()?'<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-garuda" style="width:auto" '+(u.garudaAccess?'checked':'')+'> <span><b>Garuda (CNG stock) access</b><div class="hint">Opens the Garuda page for this person. CNG people get it anyway; use this to give an ALDS person access.</div></span></label>'+(ME.owner?'<button type="button" class="btn sm" id="e-garpages" style="margin:-4px 0 4px 26px">Garuda pages &amp; roles…</button>':'')+
           '<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-gstore" style="width:auto" '+(u.garudaStore?'checked':'')+'> <span><b>Garuda — Store role</b><div class="hint">Issues QRs out to a station, and accepts returns at the store.</div></span></label>'+
           '<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-gsite" style="width:auto" '+(u.garudaSite?'checked':'')+'> <span><b>Garuda — Site role</b><div class="hint">At the station: allots (fits) a QR and marks it consumed.</div></span></label>'+
-          '<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-cngpo" style="width:auto" '+(u.cngPo?'checked':'')+'> <span><b>Can raise CNG PO/WO</b><div class="hint">The "Create PO / WO" step of every CNG file lands on the people ticked here (like the ALDS purchase team). Ticking someone puts the live CNG files on their desk at once; if nobody is ticked, admins get them.</div></span></label>':'')+
+          '<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-cngpo" style="width:auto" '+(u.cngPo?'checked':'')+'> <span><b>Can raise CNG PO/WO</b><div class="hint">The "Create PO / WO" step of every CNG file lands on the people ticked here (like the ALDS purchase team). Ticking someone puts the live CNG files on their desk at once; if nobody is ticked, admins get them.</div></span></label>'+
+          '<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-cngind" style="width:auto" '+(u.cngIndent?'checked':'')+'> <span><b>Can raise CNG indent</b><div class="hint">Only the people ticked here (and the super admin) can raise a CNG indent on Raise a request.</div></span></label>':'')+
         '<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-gate" style="width:auto" '+(u.gateman?'checked':'')+'> <span><b>Gateman</b><div class="hint">Clears people out at the gate: sees the approval selfies and closes each gate pass.</div></span></label>'+
         (ME.owner?'<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-req" style="width:auto" '+(u.canReq!==false?'checked':'')+'> <span><b>Requisition</b><div class="hint">Can raise requisitions from the Requisition page. On for everyone by default; untick to switch it off for this person.</div></span></label>'+
           '<label style="display:flex;align-items:center;gap:9px;margin:0"><input type="checkbox" id="e-reqacct" style="width:auto" '+(u.reqAccounts?'checked':'')+'> <span><b>Requisition accounts</b><div class="hint">After the last approver signs, a requisition comes to the people ticked here. Any one of them fills the approved amount, Cash / Cheque and the voucher / cheque no. If nobody is ticked, administrators do it.</div></span></label>':'')+
@@ -4799,6 +4801,7 @@ function wirePeople(v){
           if($('#e-garuda',mv)&&$('#e-garuda',mv).checked!==!!u.garudaAccess) await rpc('set_garuda_access',{p_user:u.id,p_on:$('#e-garuda',mv).checked});
           if($('#e-gstore',mv)&&($('#e-gstore',mv).checked!==!!u.garudaStore||$('#e-gsite',mv).checked!==!!u.garudaSite)) await rpc('set_garuda_role',{p_user:u.id,p_store:$('#e-gstore',mv).checked,p_site:$('#e-gsite',mv).checked});
           if($('#e-cngpo',mv)&&$('#e-cngpo',mv).checked!==!!u.cngPo){ const n=await rpc('set_cng_po',{p_user:u.id,p_on:$('#e-cngpo',mv).checked}); if(n) toast(n+' live CNG file'+(n===1?'':'s')+' updated.','ok'); }
+          if($('#e-cngind',mv)&&$('#e-cngind',mv).checked!==!!u.cngIndent) await rpc('set_cng_indent',{p_user:u.id,p_on:$('#e-cngind',mv).checked});   // 144
           await load(); cl(); render(); toast(u.name+' updated.','ok') }catch(e){ $('#e-err',mv).textContent=(e.message||'').replace(/^.*?: /,'') }}}})});
   if($('#dp-add',v)) $('#dp-add',v).onclick=async()=>{const n=$('#dp-new',v).value.trim(); if(n.length<2) return toast('Type a department name.','bad');
     const {error}=await SB.from('departments').insert({name:n}); if(error) return fail(error); await load(); render(); toast('Added.','ok')};
@@ -8471,14 +8474,14 @@ async function garDelRun(o){
         toast('Deleted from Garuda: '+garDelCounts((r&&r.counts)||c)+'.','ok'); if(ROUTE.name==='garuda') render();
       }),0); }; }});
 }
-const garUsers=()=>DB.users.filter(u=>u.active&&(u.garudaAccess||u.garudaStore||u.garudaSite||u.cngPo||u.unit==='CNG'||(u.deptsVisible||[]).indexOf('CNG')>-1||u.admin||u.owner));
+const garUsers=()=>DB.users.filter(u=>u.active&&(u.garudaAccess||u.garudaStore||u.garudaSite||u.cngPo||u.cngIndent||u.unit==='CNG'||(u.deptsVisible||[]).indexOf('CNG')>-1||u.admin||u.owner));
 function garAdminTabs(tab){ return '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:14px"><button class="btn sm '+(tab==='users'?'primary':'')+'" data-admtab="users">Users &amp; access</button><button class="btn sm '+(tab==='items'?'primary':'')+'" data-admtab="items">Item master</button><button class="btn sm '+(tab==='stations'?'primary':'')+'" data-admtab="stations">Station master</button><button class="btn sm '+(tab==='delete'?'primary':'')+'" data-admtab="delete">Delete data</button></div>'; }
 const garPagesCount=u=>Array.isArray(u.garudaPages)?u.garudaPages.length:GAR_ALL().length;
 function garUsersAdmin(){
   const q=garUserQ.trim().toLowerCase();
   let L=garUsers().slice().sort((a,b)=>a.name.localeCompare(b.name));
   if(q) L=L.filter(u=>(u.name+' '+(u.empId||'')+' '+(u.dept||'')+' '+(u.role||'')).toLowerCase().includes(q));
-  const roles=u=>[u.owner?'Super admin':u.admin?'Admin':'',u.garudaStore?'Store':'',u.garudaSite?'Site':'',u.cngPo?'Raise CNG PO/WO':'',u.unit==='CNG'?'CNG dept':'',u.garudaAccess?'Garuda access':''].filter(Boolean);
+  const roles=u=>[u.owner?'Super admin':u.admin?'Admin':'',u.garudaStore?'Store':'',u.garudaSite?'Site':'',u.cngPo?'Raise CNG PO/WO':'',u.cngIndent?'Raise CNG indent':'',u.unit==='CNG'?'CNG dept':'',u.garudaAccess?'Garuda access':''].filter(Boolean);
   return '<div class="card pad" style="margin-bottom:12px"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><b style="flex:1">Add a person to Garuda</b></div><div id="gu-add" style="margin-top:8px"></div>'+
       '<div class="hint" style="margin-top:6px">They get Garuda access with every page; untick pages after.</div></div>'+
     '<div class="card"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line);gap:8px"><input id="gu-q" type="text" placeholder="Search name, employee ID, department" value="'+esc(garUserQ)+'" style="flex:1;min-width:0"><span class="tag t-prog" style="align-self:center">'+L.length+'</span></div>'+
@@ -8503,7 +8506,7 @@ function garUserDialog(u){
   modal({title:'Garuda — '+u.name,
     body:tick('gu-acc','Garuda access','Can open Garuda.',u.garudaAccess||u.unit==='CNG')+(u.unit==='CNG'&&!u.garudaAccess?'<div class="hint" style="margin:-2px 0 6px 26px">In the CNG department, so Garuda opens for them anyway — use the page ticks below to limit what they see.</div>':'')+
       '<div class="sep"></div><b style="font-size:14px">Roles</b>'+
-      tick('gu-store','Store','Issues QRs out and accepts returns.',u.garudaStore)+tick('gu-site','Site','Allots (fits) and consumes at the station.',u.garudaSite)+tick('gu-po','Can raise CNG PO/WO','Raises direct POs in Garuda and creates the PO/WO on CNG files.',u.cngPo)+
+      tick('gu-store','Store','Issues QRs out and accepts returns.',u.garudaStore)+tick('gu-site','Site','Allots (fits) and consumes at the station.',u.garudaSite)+tick('gu-po','Can raise CNG PO/WO','Raises direct POs in Garuda and creates the PO/WO on CNG files.',u.cngPo)+tick('gu-ind','Can raise CNG indent','Raises a CNG indent on Raise a request.',u.cngIndent)+
       '<div class="sep"></div><div class="row" style="gap:8px;align-items:center"><b style="font-size:14px;flex:1">Pages</b><button type="button" class="btn sm" id="gu-allp">All pages</button><button type="button" class="btn sm" id="gu-nonep">None</button></div>'+
       '<div class="grid g2" style="gap:2px 12px;margin-top:6px">'+all.map(c=>'<label style="display:flex;align-items:center;gap:8px;margin:4px 0"><input type="checkbox" class="gu-pg" value="'+c[0]+'" style="width:auto" '+(on.has(c[0])?'checked':'')+'> '+esc(c[1])+'</label>').join('')+'</div>'+
       '<div class="hint" style="margin-top:6px">The server enforces these: without a page, its lists come back empty and its actions are refused.</div>'+
@@ -8518,6 +8521,7 @@ function garUserDialog(u){
           if(acc!==!!u.garudaAccess) await rpc('set_garuda_access',{p_user:u.id,p_on:acc});
           if(st!==!!u.garudaStore||si!==!!u.garudaSite) await rpc('set_garuda_role',{p_user:u.id,p_store:st,p_site:si});
           if(po!==!!u.cngPo) await rpc('set_cng_po',{p_user:u.id,p_on:po});
+          if($('#gu-ind',mv)&&$('#gu-ind',mv).checked!==!!u.cngIndent) await rpc('set_cng_indent',{p_user:u.id,p_on:$('#gu-ind',mv).checked});
           await rpc('set_garuda_pages',{p_user:u.id,p_pages:pages.length===all.length?null:pages});
           cl(); await load(['people']); toast('Garuda access saved for '+u.name+'.','ok'); render(); }
         catch(e){ $('#gu-save',mv).disabled=false; err.textContent=(e&&e.message||'Could not save.').replace(/^.*?: /,''); } };
