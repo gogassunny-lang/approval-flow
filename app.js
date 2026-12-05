@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v175';
+const APP_VER='v176';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -6060,7 +6060,7 @@ function localPicker(mount,label,onFile){
    stamps the time it arrives. Photos are wiped after 7 days; the
    record of who signed, and when, is permanent.
    ============================================================ */
-let gpDraft=null, gateTab='desk', gateKindFilter='all';
+let gpDraft=null, gateTab='desk', gateKindFilter='all', gpSub='new';   // gpSub (v176): Create a pass | My passes | Passes I approved
 async function selfieUpload(blob){
   const path=ME.id+'/gate-'+uid()+'.jpg';
   const {error}=await SB.storage.from('documents').upload(path,blob,{contentType:'image/jpeg',upsert:false});
@@ -6488,6 +6488,7 @@ function gateCreateAndMine(){
       '<button class="btn primary" data-getsign="'+g.id+'">'+(g.status==='pending_hod'?'Get HOD sign':'Get HR sign')+'</button>'+
       (ME.owner?'':'<button class="btn bad" data-del="'+g.id+'">Delete</button>'))).join('')+'</div></div>';
 
+  const hSign=h; h='';
   // passes I approved (as HOD or HR)
   const signed=gpSignedByMe();
   if(signed.length){
@@ -6502,6 +6503,7 @@ function gateCreateAndMine(){
       '</div>';
   }
 
+  const hSigned=h; h='';
   // create a pass
   const d=gpDraft||(gpDraft={kind:'early',half:'',employeeId:ME.empId||'',name:ME.name||'',dept:ME.dept||'',purpose:'',selfie:null});
   if(!d.employeeId&&ME.empId) d.employeeId=ME.empId;   // backfill if the draft was created before we knew the emp id
@@ -6522,18 +6524,23 @@ function gateCreateAndMine(){
     '<div id="g-err" style="color:var(--stop);font-size:13px;margin-top:12px"></div>'+
     '<div class="row" style="gap:9px;margin-top:12px"><button class="btn primary" id="g-send">Create pass</button><button class="btn" id="g-clear">Clear</button></div></div>';
 
+  const hForm=h; h='';
   // history, month-wise
   const openMine=mine.filter(g=>['pending_hod','pending_hr','pending_gate','out'].includes(g.status));
   const groups={}; mine.forEach(g=>{const k=String(g.passDate||'').slice(0,7)||new Date(g.createdAt).toISOString().slice(0,7);(groups[k]=groups[k]||[]).push(g)});
   const months=Object.keys(groups).sort().reverse();
   h+='<div class="card" style="margin-top:16px"><div class="row" style="padding:13px 16px;border-bottom:1px solid var(--line)"><h3>My passes</h3><span class="hint" style="margin-left:auto">'+mine.length+' in all · '+openMine.length+' open</span></div>';
-  if(!mine.length) h+='<div class="empty" style="padding:26px 16px"><h3>No passes yet</h3><p class="hint">Create one above.</p></div>';
+  if(!mine.length) h+='<div class="empty" style="padding:26px 16px"><h3>No passes yet</h3><p class="hint">Create one under “Create a pass”.</p></div>';
   else h+=months.map(m=>{const label=new Date(m+'-01').toLocaleDateString('en-IN',{month:'long',year:'numeric'});
     const list=groups[m];
     return '<div class="gp-month"><div class="gp-month-h">'+esc(label)+' <span class="hint">· '+list.length+' pass'+(list.length!==1?'es':'')+' · '+gpMonthLine(ME.id,m)+'</span></div>'+
       '<div class="gp-list" style="padding:0 12px 12px">'+list.map(g=>gpCard(g,gpCanDelete(g)&&!ME.owner?'<button class="btn bad" data-del="'+g.id+'">Delete</button>':null)).join('')+'</div></div>'}).join('');
   h+='</div>';
-  return h;
+  // v176: three tabs, so the form is always at the top. Before, a long "Passes you have approved" list pushed "Create a pass" far down the page.
+  const sub=(gpSub==='signed'&&!signed.length)?'new':(gpSub||'new');
+  const tb=(k,l,n)=>'<button type="button" data-gs="'+k+'" class="'+(sub===k?'on':'')+'">'+l+(n?' <span class="hint" style="margin:0">'+n+'</span>':'')+'</button>';
+  return '<div class="seg" id="gp-sub" style="margin-bottom:14px;flex-wrap:wrap">'+tb('new','Create a pass',next.length)+tb('mine','My passes',mine.length)+(signed.length?tb('signed','Approved by me',signed.length):'')+'</div>'+
+    (sub==='new'?hSign+hForm:sub==='mine'?h.replace('<div class="card" style="margin-top:16px">','<div class="card">'):hSigned);
 }
 function viewGate(){
   if(gateViewer()){
@@ -6549,6 +6556,7 @@ function viewGate(){
 function wireGate(v){
   // console tabs (gateman / HR head)
   $$('[data-gt]',v).forEach(b=>b.onclick=()=>{ gateTab=b.dataset.gt; render(); });
+  $$('[data-gs]',v).forEach(b=>b.onclick=()=>{ gpSub=b.dataset.gs; render(); try{ window.scrollTo(0,0); const m=document.querySelector('.main'); if(m) m.scrollTop=0; }catch(_){} });
   // bifurcation chips (early / half day / outpass) + per-view Excel
   $$('[data-gk]',v).forEach(b=>b.onclick=()=>{ gateKindFilter=b.dataset.gk; render(); });
   if($('#gc-xlsx',v)) $('#gc-xlsx',v).onclick=()=>gateConsoleExport();
