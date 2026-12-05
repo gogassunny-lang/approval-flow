@@ -80,7 +80,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v173';
+const APP_VER='v174';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3693,20 +3693,65 @@ function wireTasks(v){
   wireWtRows(v);
 }
 /* ---- New task ---- */
+/* v174: voice typing into any box (New task: Task and Details). Same engine as the Ask SETU mic: it keeps listening through
+   pauses until Stop is tapped, the words land where the cursor is, and the person can correct the text by hand at any time. */
+const VOICE={el:null,btn:null,rec:null,want:false,pre:'',post:'',fin:'',drop:0,len:0,quick:0,t0:0,self:false};
+const voiceBtnHTML=id=>askSpeech()?'<button type="button" class="btn sm" data-vmic="'+id+'" style="padding:3px 10px;margin-left:auto" aria-label="Speak to type">🎤 Speak</button>':'';
+function voicePaint(){ document.querySelectorAll('[data-vmic]').forEach(b=>{ const on=VOICE.want&&VOICE.btn===b; b.textContent=on?'■ Stop':'🎤 Speak'; b.style.background=on?'var(--stop)':''; b.style.color=on?'#fff':''; b.style.borderColor=on?'var(--stop)':''; }); }
+function voicePut(it){ const el=VOICE.el; if(!el||!document.body.contains(el)) return voiceStop();
+  const mid=askMicJoin(VOICE.pre,VOICE.fin)+(it||''); let val=mid+(VOICE.post?((/\s$/.test(mid)||/^\s/.test(VOICE.post)||!mid)?'':' ')+VOICE.post:'');
+  if(el.maxLength>0) val=val.slice(0,el.maxLength);
+  VOICE.self=true; el.value=val; try{ el.dispatchEvent(new Event('input',{bubbles:true})); }catch(_){} VOICE.self=false;
+  if(document.activeElement===el){ try{ const c=Math.min(mid.length,val.length); el.setSelectionRange(c,c); }catch(_){} } if(el.tagName==='TEXTAREA') el.scrollTop=el.scrollHeight; }
+function voiceStop(){ VOICE.want=false; const r=VOICE.rec; if(r){ try{ r.stop(); }catch(_){} } voicePaint(); }
+function voiceRun(){ const SR=askSpeech(); if(!SR||!VOICE.want) return;
+  const rec=new SR(); VOICE.rec=rec; rec.lang=askLang(); rec.interimResults=true; rec.maxAlternatives=1;
+  rec.continuous=!/Android/i.test(navigator.userAgent||'');     // as in Ask SETU: on Android one phrase per session, restarted by us
+  VOICE.fin=''; VOICE.drop=0; VOICE.len=0; VOICE.t0=Date.now();
+  rec.onresult=e=>{ if(VOICE.rec!==rec) return; let fin='', it=''; for(let k=VOICE.drop;k<e.results.length;k++){ const r=e.results[k], tx=r[0].transcript; if(r.isFinal) fin=askMicJoin(fin,tx); else it+=tx; }
+    VOICE.len=e.results.length; VOICE.fin=fin; voicePut(it?((fin||VOICE.pre)?' ':'')+it.replace(/^\s+/,''):''); };
+  rec.onerror=e=>{ const c=e&&e.error; if(c==='no-speech'||c==='aborted') return;      // a pause is not a stop
+    VOICE.want=false; voicePaint(); toast(c==='not-allowed'||c==='service-not-allowed'?'Allow the microphone for SETU, then tap Speak again.':c==='network'?'The mic needs the internet. Check the connection and tap Speak again.':'The mic could not be used here. Please type instead.','bad'); };
+  rec.onend=()=>{ if(VOICE.rec!==rec) return; VOICE.rec=null;
+    VOICE.pre=askMicJoin(VOICE.pre,VOICE.fin); VOICE.fin=''; VOICE.drop=0; VOICE.len=0;          // keep what was heard
+    VOICE.quick=Date.now()-VOICE.t0<1200?VOICE.quick+1:0;
+    const live=VOICE.el&&document.body.contains(VOICE.el);
+    if(VOICE.want&&live&&!document.hidden&&VOICE.quick<4){ setTimeout(()=>{ if(VOICE.want&&!VOICE.rec&&VOICE.el&&document.body.contains(VOICE.el)) voiceRun(); },250); return; }
+    if(VOICE.want&&live&&VOICE.quick>=4) toast('The mic keeps stopping on this phone. Tap Speak to go on.','bad');
+    VOICE.want=false; voicePaint(); };
+  try{ rec.start(); voicePaint(); }catch(e){ VOICE.want=false; voicePaint(); toast('The mic could not be used here. Please type instead.','bad'); } }
+function voiceToggle(el,btn){ if(!askSpeech()||!el) return;
+  const same=VOICE.want&&VOICE.el===el; if(VOICE.want||VOICE.rec){ const old=VOICE.rec; VOICE.want=false; VOICE.rec=null; if(old){ try{ old.onend=null; old.onresult=null; old.stop(); }catch(_){} } }
+  if(same){ voicePaint(); return; }
+  try{ if(typeof askMicStop==='function') askMicStop(); }catch(_){}
+  const v=el.value||'', on=document.activeElement===el, c=on&&el.selectionStart!=null?el.selectionStart:v.length, c2=on&&el.selectionEnd!=null?el.selectionEnd:c;
+  VOICE.el=el; VOICE.btn=btn; VOICE.want=true; VOICE.quick=0; VOICE.pre=v.slice(0,c); VOICE.post=v.slice(c2); VOICE.fin='';
+  if(!el._voiceWired){ el._voiceWired=true; el.addEventListener('input',()=>{ if(VOICE.self||VOICE.el!==el||!VOICE.want) return;      // the person typed or moved: go on from where they are
+      const p=el.selectionStart==null?el.value.length:el.selectionStart; VOICE.pre=el.value.slice(0,p); VOICE.post=el.value.slice(el.selectionEnd==null?p:el.selectionEnd); VOICE.fin=''; VOICE.drop=VOICE.len; }); }
+  voiceRun(); }
+/* wires every "Speak" button inside a dialog or page; the language choice is the one used by Ask SETU */
+function voiceWire(root){ $$('[data-vmic]',root).forEach(b=>b.onclick=()=>voiceToggle(root.querySelector('#'+b.dataset.vmic),b));
+  const lang=$('.vmic-lang',root); if(lang) lang.onchange=()=>{ try{ localStorage.setItem('setu-ask-lang',lang.value); }catch(_){} if(VOICE.want){ const el=VOICE.el,btn=VOICE.btn; voiceToggle(el,btn); setTimeout(()=>voiceToggle(el,btn),350); } }; }
+document.addEventListener('visibilitychange',()=>{ if(document.hidden&&VOICE.want) voiceStop(); });
 function wtNewDialog(pre){
   const d={kind:(pre&&pre.kind)||'single',owner:null,loop:[],people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:'',time:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||'',time:''}),files:[]};
   const KINDS=[['personal','For me'],['single','One person'],['shared','Shared'],['split','Split']];
   const HELP={personal:'A to-do for yourself.',single:'One person does it and presses Done. You accept and rate.',shared:'Given to several people together. Anyone of them presses Done and it is done for all. You give one rating, for all of them.',split:'One task with parts. Each person does and submits their own part, and you rate each person separately.'};
   modal({title:'New task',
     body:'<div class="seg" id="nt-kind" style="margin-bottom:6px"></div><p class="hint" id="nt-help" style="margin:0 0 12px"></p>'+
-      '<label for="nt-title">Task</label><input id="nt-title" type="text" maxlength="200" placeholder="What has to be done" autocomplete="off">'+
-      '<label for="nt-det" style="margin-top:10px">Details (optional)</label><textarea id="nt-det" rows="2" maxlength="4000"></textarea>'+
+      '<div class="row" style="gap:8px;align-items:center;margin-bottom:5px"><label for="nt-title" style="margin:0">Task</label>'+
+        (askSpeech()?'<select class="vmic-lang" title="Language you will speak" aria-label="Language you will speak" style="width:auto;padding:3px 8px;font-size:12.5px;margin-left:auto">'+ASK_LANG.map(l=>'<option value="'+l[0]+'" '+(askLang()===l[0]?'selected':'')+'>'+l[1]+'</option>').join('')+'</select>':'')+voiceBtnHTML('nt-title').replace('margin-left:auto','')+'</div>'+
+      '<input id="nt-title" type="text" maxlength="200" placeholder="What has to be done" autocomplete="off">'+
+      '<div class="row" style="gap:8px;align-items:center;margin:10px 0 5px"><label for="nt-det" style="margin:0">Details (optional)</label>'+voiceBtnHTML('nt-det')+'</div>'+
+      '<textarea id="nt-det" rows="2" maxlength="4000"></textarea>'+
+      (askSpeech()?'<div class="hint" style="margin-top:4px">Tap Speak and talk. It keeps listening until you tap Stop. You can correct the words by hand.</div>':'<div class="hint" style="margin-top:4px">To speak instead of typing here, use the mic key on your phone keyboard.</div>')+
       '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="nt-due" id="nt-duel">Due date</label><input id="nt-due" type="date" min="'+esc(DAY())+'"></div><div><label for="nt-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="nt-time" type="time"></div></div>'+
       '<div class="hint" style="margin-top:4px">With a time, the task is due at that time. Without one, by the end of that day.</div>'+
       '<div style="margin-top:10px"><label for="nt-pri">Priority</label><select id="nt-pri"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></div>'+
       '<div id="nt-people" style="margin-top:12px"></div><div id="nt-loop" style="margin-top:12px"></div><div id="nt-owner" style="margin-top:12px"></div><div id="nt-files" style="margin-top:12px"></div><div id="nt-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
     footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="nt-go">Create task</button>',
     onOpen:(m,close)=>{
+      voiceWire(m);
       uploader($('#nt-files',m),d.files,{mode:'support',label:'Attach files or photos (optional)'});
       const keep=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); };
       const paint=()=>{
@@ -3737,7 +3782,7 @@ function wtNewDialog(pre){
       };
       paint();
       if(pre){ if(pre.title) $('#nt-title',m).value=pre.title; if(pre.details) $('#nt-det',m).value=pre.details; if(pre.due_on) $('#nt-due',m).value=pre.due_on; if(pre.priority) $('#nt-pri',m).value=pre.priority; }
-      $('#nt-go',m).onclick=async()=>{ const err=$('#nt-err',m); err.textContent='';
+      $('#nt-go',m).onclick=async()=>{ voiceStop(); const err=$('#nt-err',m); err.textContent='';
         $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; });
         const people=d.kind==='personal'?null:d.people.map(x=>{ const o={user_id:x.id,part:x.part,due_on:x.due||''}; if(x.time&&x.due) o.due_time=x.time; return o; });
         if(d.kind==='split'&&d.people.some(x=>x.time&&!x.due)){ err.textContent='A part\'s own time needs its own date. Give the date, or clear the time.'; return; }
