@@ -80,7 +80,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v169';
+const APP_VER='v170';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -626,8 +626,9 @@ const DEPT_DIV={
   'ALDS':['O&M','Project','Retail','Transport'],
   'PCD':['Project','Operation','Purchase'],
   'HO':['HO','Admin expense','Admin','IT'],   // 111: the HO kinds — each is a fixed flow
-  'CNG':['Maintenance','Logistics','Project','IT Department','Accounts','Operation','Sales & Marketing','Store','Liaison']
+  'CNG':['Logistics','Operations','Maintenance','Project','Electrical']   // 142: the CNG sub-divisions — each has its own GRN approvers
 };
+const CNG_SUBS=DEPT_DIV.CNG;
 const DEPTS=Object.keys(DEPT_DIV);
 /* the data-wall departments (home "unit"): from the units table, falling back to
    the built-in list before the table has loaded. ALDS is always first. */
@@ -722,7 +723,7 @@ function resolveSite(raw){
 /* map an ERP division label to the SETU Department/Division taxonomy */
 function detectOrg(out,conf,dept,rawDiv){
   const list=DEPT_DIV[dept]||[]; const key=String(rawDiv||'').toLowerCase().replace(/\s+/g,' ').trim();
-  const alias={'o&m':'O&M','onm':'O&M','o and m':'O&M','retail':'Retail','project':'Project','transport':'Transport'};
+  const alias={'o&m':'O&M','onm':'O&M','o and m':'O&M','retail':'Retail','project':'Project','transport':'Transport','operation':'Operations','electric':'Electrical'};
   let div=list.find(x=>x.toLowerCase()===key)||alias[key]||list.find(x=>key.indexOf(x.toLowerCase())>-1);
   if(div&&list.indexOf(div)>-1){ out.department=dept; out.division=div; conf.department='hi'; conf.division='hi'; }
 }
@@ -1136,6 +1137,7 @@ async function bootRest(){
   }
   DB.flowsPartial=false; clearInterval(bootIv); lastLoadAt=Date.now();
   loadMeetings().catch(()=>{}).then(()=>{ if(ROUTE.name==='meetings'&&!typingInView()) render(); });
+  if(!GATE_ONLY()) loadAllotOk().then(()=>{ if(allotOkRows().length&&(ROUTE.name==='dash'||ROUTE.name==='allotok')&&!$('.veil')&&!typingInView()) render(); });   // 142: one small call — is anything waiting for this person's approval?
   paintNav(); if(!$('.veil')&&!typingInView()) render(); else { const b=document.getElementById('boot-bar'); if(b) b.remove(); }
   bootStamp(Date.now()-bootT0);
 }
@@ -1188,6 +1190,7 @@ async function enter(session){
     Promise.resolve(SB.rpc('record_login')).catch(()=>{});                             // stamp the login once the app is visible (builder isn't a real Promise)
     if(!gateScopeOnly()) load(['gate']).then(()=>reloadSoon(['gate'])).catch(()=>{});   // stream gate passes in behind the first screen
     if(DB.flowsPartial) bootRest();
+    else if(!GATE_ONLY()) loadAllotOk().then(()=>{ if(allotOkRows().length&&ROUTE.name==='dash'&&!$('.veil')&&!typingInView()) render(); });   // 142
     bootStamp();
     const incomplete=()=>!ME.role||(!ME.admin&&(!ME.dept||DB.departments.indexOf(ME.dept)<0));
     // gate-only accounts don't approve anything: no PIN, no directory-completion nag, no pending-work popup
@@ -1707,7 +1710,7 @@ const restrictedAcct=()=>GATE_ONLY()||ASSISTANT()||!!(ME&&ME.hrHead&&!ME.admin&&
 // v152 (A4): a restricted account that is ON a file (approver, tagged, accounts, raiser) gets the file pages too
 const deskCount=()=>myQueue().length+myStuck().length+flowMyTurn().length+flowTagged().length+myAmends().length;
 const restrictedPage=k=>{ if(!restrictedAcct()) return true;
-  if(k==='me'||k==='find'||k==='person'||k==='ask') return true;
+  if(k==='me'||k==='find'||k==='person'||k==='ask'||k==='allotok') return true;
   if(k==='detail'||k==='flowdetail'||k==='inbox') return true;
   if(k==='queue') return myQueue().length+flowMyTurn().length>0||ROUTE.name==='queue';
   if(k==='stuck') return myStuck().length+flowTagged().length+myAmends().length>0||ROUTE.name==='stuck';
@@ -1889,6 +1892,7 @@ function renderRoute(v){
     case 'overview': ensureUsage(); v.innerHTML=viewOverview(); wireOverview(v); break;
     case 'assist': v.innerHTML=viewAssist(); wireAssist(v); break;
     case 'people': v.innerHTML=viewPeople(); wirePeople(v); head('People & masters','Directory, station master and the permanence rule'); break;
+    case 'allotok': v.innerHTML=viewAllotOk(); wireAllotOk(v); if($('#ao-gar',v)) $('#ao-gar',v).onclick=()=>{ garudaTab='issue'; garudaIssueMode='approve'; go({name:'garuda'}); }; break;
     case 'garuda': if(!canUseGaruda()){ROUTE={name:'dash'};return render();} v.innerHTML=viewGaruda(); wireGaruda(v); head('Garuda — CNG stock','Item & station masters, and processed GRNs with QR codes'); break;
     case 'detail': v.innerHTML=viewDetail(ROUTE.id); wireDetail(v); break;
     case 'gate': v.innerHTML=viewGate(); wireGate(v); break;
@@ -1926,11 +1930,12 @@ function viewDash(){
     '<td class="hint num meta">'+daysBetween(r.createdAt,Date.now())+'d open</td><td class="meta">'+tagFor(r)+'</td></tr>';
   const warn=!pinOK(ME)?'<div class="banner hold"><div><b>Your PIN is not set for today.</b><div class="hint" style="color:var(--hold)">You cannot approve, reject or send anything back until you set it.</div></div><button class="btn hold sm" style="margin-left:auto" id="d-pin">Set PIN</button></div>':'';
   const flowTurn=flowMyTurn().length;
+  const allotWarn=(allotOkCan()&&allotOkRows().length)?'<div class="banner hold"><div><b>'+allotOkRows().length+' Garuda allotment'+(allotOkRows().length===1?' is':'s are')+' waiting for your approval.</b><div class="hint" style="color:var(--hold)">Stickers marked allotted at a station. Either approver is enough.</div></div><button class="btn hold sm" style="margin-left:auto" id="d-allot">Open the list</button></div>':'';
   // recent activity merges the legacy request trail and the ALDS flow trail
   const flowFeed=[]; SETU_FLOWS().forEach(f=>f.audit.forEach(a=>flowFeed.push({ts:a.ts,actorName:a.actorName,action:a.action,detail:a.detail,ref:f.ref,flowId:f.id})));
   const feed=DB.audit.map(a=>({ts:a.ts,actorName:a.actorName,action:a.action,detail:a.detail,ref:a.ref,reqId:a.reqId}))
     .concat(flowFeed).sort((a,b)=>b.ts-a.ts).slice(0,16);
-  return warn+'<div class="grid g4">'+
+  return warn+allotWarn+'<div class="grid g4">'+
     stat('Waiting on me',q.length+flowTurn,(q.length+flowTurn)?'Act to unblock the chain':'You are all clear','var(--indigo)','queue')+
     stat(DB.wtReady?'My tasks':'Tasks given to me',tk.length+wtBadge(),(tk.length+wtBadge())?(DB.wtReady?'To do, or waiting for your rating':'Close these to unblock a manager'):'No task assigned to you','var(--cyan)','tasks')+
     stat('Needs my input',st.length+flowTagged().length,(st.length+flowTagged().length)?'Someone asked or tagged you':'Nothing sent back to you','var(--hold)','stuck')+
@@ -1972,6 +1977,7 @@ function flowDashCard(){
 }
 function wireDash(v){
   if($('#d-pin',v)) $('#d-pin',v).onclick=pinDialog;
+  if($('#d-allot',v)) $('#d-allot',v).onclick=()=>go({name:'allotok'});
   if($('#d-all',v)) $('#d-all',v).onclick=()=>go({name:'all'});
   if($('#d-flows',v)) $('#d-flows',v).onclick=()=>go({name:'running'});
   $$('[data-go]',v).forEach(t=>t.onclick=()=>go({name:t.dataset.go}));
@@ -2031,11 +2037,11 @@ function orgFields(){
   const f=draft.f, divs=f.department?(DEPT_DIV[f.department]||[]):[];
   const req='<span style="color:var(--stop)">*</span>';
   // Division is mandatory only for ALDS (it selects the fixed flow); optional elsewhere.
-  const divReq=f.department==='HO'?'<span style="color:var(--stop)">*</span>':'<span class="hint" style="font-weight:400">optional'+(f.department==='ALDS'?' — pick one for the fixed PO/WO flow':'')+'</span>';
+  const divReq=(f.department==='HO'||f.department==='CNG')?'<span style="color:var(--stop)">*</span>':'<span class="hint" style="font-weight:400">optional'+(f.department==='ALDS'?' — pick one for the fixed PO/WO flow':'')+'</span>';
   return '<div class="grid g2">'+
     '<div><label for="o-dept">Department <span class="hint" style="font-weight:400">optional</span></label><select id="o-dept"><option value="">Choose… (optional)</option>'+
       DEPTS.map(d=>'<option '+(f.department===d?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select></div>'+
-    '<div><label for="o-div">'+(f.department==='HO'?'Kind':'Division')+' '+divReq+'</label><select id="o-div"'+(f.department?'':' disabled')+'><option value="">'+(f.department?'Choose… (optional)':'Pick a department first')+'</option>'+
+    '<div><label for="o-div">'+(f.department==='HO'?'Kind':f.department==='CNG'?'Sub-division':'Division')+' '+divReq+'</label><select id="o-div"'+(f.department?'':' disabled')+'><option value="">'+(f.department==='CNG'?'Choose the sub-division…':f.department?'Choose… (optional)':'Pick a department first')+'</option>'+
       divs.map(x=>'<option '+(f.division===x?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select></div></div>';
 }
 const uploadCard=()=>'<div class="card pad"><h3>The ERP document</h3><p class="hint" style="margin-top:5px">The indent or work order PDF the ERP generated. The fields below fill in from it — every one of them stays editable.</p><div id="n-files" style="margin-top:14px"></div></div>'+
@@ -2069,6 +2075,8 @@ function rightCol(){
     if(draft.f.department==='CNG'){
       return '<div class="card pad"><h3>Fixed approval flow</h3>'+
         '<p class="hint" style="margin-top:5px">This is a <b>CNG</b> indent, so it follows the company\'s fixed <b>CNG</b> approval flow — indent approval, PO/WO approval, then GRN. You do not pick approvers here.</p>'+
+        (CNG_SUBS.indexOf(draft.f.division)>-1?'<div class="hint" style="margin-top:8px">Sub-division: <b>'+esc(draft.f.division)+'</b>. It decides who approves the GRN of every PO / WO under this indent.</div>'
+          :'<div class="banner hold" style="margin-top:10px"><div><b>Choose the sub-division.</b><div class="hint" style="color:var(--hold)">Logistics, Operations, Maintenance, Project or Electrical — it decides who approves the GRN.</div></div></div>')+
         '<div class="hint" style="margin-top:10px">When you send it, the whole chain is built automatically and step 1 is signed with your daily PIN. Each approver can Approve or Hold; a Hold pauses it in place until it is resumed.</div></div>';
     }
     const hd=formTab==='indent'?'ALDS PO':'ALDS WO', div=flowDivOf(draft.f.division);
@@ -2258,6 +2266,7 @@ async function flowRaiseSubmit(note){
   const cng=f.department==='CNG', ho=f.department==='HO';
   const head=cng?'CNG':(t==='indent'?'PO':'WO'), div=cng?(f.division||''):ho?f.division:flowDivOf(f.division);
   const title=(t==='indent'?f.indentNo:f.orderNo)||'';
+  if(cng&&CNG_SUBS.indexOf(div)<0) return note.textContent='Choose the CNG sub-division: Logistics, Operations, Maintenance, Project or Electrical.';
   if(t==='indent'){ if(!f.indentNo) return note.textContent='Indent number is needed.'; }
   else { if(!f.orderNo) return note.textContent='Work order number is needed.'; }
   if(!draft.files.length) return note.textContent='Attach the ERP document before sending.';
@@ -4903,6 +4912,8 @@ const GAR_COLS=[['procurement','Procurement'],['inward','Inward & GRN'],['approv
 // a QR encodes a URL so a random phone camera opens the public page; the in-app
 // scanner pulls the GAR-… code back out of whatever it reads (URL or bare code)
 const garTagUrl=id=>APP_URL+'#g/'+encodeURIComponent(id);
+const GAR_TAG_COLS='id,lot_id,request_id,item_code,item_name,item_type,vendor,rate,po_no,grn_no,status,station_no,issued_to,issued_by,issued_by_name,issued_at,allotted_by,allotted_by_name,allotted_at,allot_photo,consumed_by,consumed_by_name,consume_remark,consumed_at,returned_by,returned_by_name,returned_at,replaced_from,replaced_at';
+const GAR_TAG_ALLOT=',allot_status,allot_decided_by_name,allot_decided_at,allot_reject_reason,allot_rejected_by_name,allot_rejected_at';   // 142
 const garTagCode=s=>{ s=String(s||'').trim(); const m=s.match(/GAR-[A-Z]+-\d+/i); return (m?m[0]:s).toUpperCase(); };
 async function loadGaruda(force){
   if(garudaLoading) return; if(garudaLoaded&&!force) return;
@@ -4916,7 +4927,7 @@ async function loadGaruda(force){
       q(SB.from('cng_items').select('code,name,item_type,part_life,opening_qty').order('code')),
       q(SB.from('cng_stations').select('station_no,station_name').order('station_no')),
       q(SB.from('cng_lots').select('id,request_id,po_line_id,created_at,item_code,item_name,item_type,vendor,po_no,grn_no,grn_date,invoice_no,order_qty,delivered_qty,accepted_qty,rejected_qty,rate,series_prefix,series_from,series_to').eq('minted',true).order('created_at',{ascending:false})),
-      q(SB.from('cng_tags').select('id,lot_id,request_id,item_code,item_name,item_type,vendor,rate,po_no,grn_no,status,station_no,issued_to,issued_by,issued_by_name,issued_at,allotted_by,allotted_by_name,allotted_at,allot_photo,consumed_by,consumed_by_name,consume_remark,consumed_at,returned_by,returned_by_name,returned_at,replaced_from,replaced_at').order('id'))
+      q(SB.from('cng_tags').select(GAR_TAG_COLS+GAR_TAG_ALLOT).order('id')).then(r=>(r&&r.error&&/allot_/.test(r.error.message||''))?q(SB.from('cng_tags').select(GAR_TAG_COLS).order('id')):r)
     ]), timeout]);
     // a bad query comes back as {error}, not a throw — surface the first one instead of showing an empty page
     const bad=[['items',it],['stations',st],['GRN lots',lots],['QR tags',tags]].find(x=>x[1]&&x[1].error);
@@ -5038,9 +5049,19 @@ function cngKidsHTML(f){ cngKidsLoad(f.id); const c=cngKids[f.id], rows=(c&&c.ro
         :live?'Each PO / WO has its own approvals and its own GRN. More can be added until the uploader presses “Stop PO upload”.':'PO / WO can be added once the indent is approved.')+'</div>'+
     (rows==null?'<div class="hint" style="padding:0 16px 12px">Loading…</div>':rows.length?rows.map(r=>{ const mine=DB.flows.some(x=>x.id===r.id);
         return '<'+(mine?'button type="button" data-pogo="'+esc(r.id)+'"':'div')+' class="filerow" style="width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);border-radius:0;padding:10px 16px;align-items:flex-start'+(mine?';cursor:pointer':'')+'"><div style="min-width:0;flex:1"><b>'+esc(r.po_no||r.ref)+'</b>'+(r.vendor?' <span class="hint">'+esc(r.vendor)+'</span>':'')+
-          '<div class="hint">'+esc(r.ref)+' · added '+esc(fmtD(ts(r.created_at)))+' · '+r.lines+' item line'+(r.lines===1?'':'s')+'</div>'+(r.status==='running'&&r.where?'<div class="hint">'+esc(r.where)+(r.with?' — with '+esc(r.with):'')+'</div>':'')+'</div><div style="flex:none">'+st(r)+'</div></'+(mine?'button':'div')+'>'; }).join('')
+          '<div class="hint">'+esc(r.ref)+' · added '+esc(fmtD(ts(r.created_at)))+' · '+r.lines+' item line'+(r.lines===1?'':'s')+(r.garuda_lines!=null&&r.garuda_lines<r.lines?' ('+r.garuda_lines+' to Garuda, '+(r.lines-r.garuda_lines)+' not a Garuda item)':'')+'</div>'+(r.status==='running'&&r.where?'<div class="hint">'+esc(r.where)+(r.with?' — with '+esc(r.with):'')+'</div>':'')+'</div><div style="flex:none">'+st(r)+'</div></'+(mine?'button':'div')+'>'; }).join('')
       :'<div class="hint" style="padding:0 16px 12px">None added yet.</div>')+
     (stopped&&ME.owner&&f.status!=='cancelled'?'<div class="row" style="padding:10px 16px;border-top:1px solid var(--line)"><button class="btn sm" id="fl-poreopen">Open PO upload again</button><span class="hint" style="margin:0">Super admin only — use when Stop was pressed by mistake.</span></div>':'')+'</div>'; }
+/* v170 (142): every item on a PO / WO under an indent — Garuda items and the ones that stay in SETU only */
+let cngItems={};
+function cngItemsLoad(id,force){ const c=cngItems[id]; if(!force&&c&&(c.busy||Date.now()-c.at<30000)) return; cngItems[id]={at:c?c.at:0,rows:c?c.rows:null,busy:true};
+  rpc('cng_po_items',{p_request:id},true).then(r=>{ cngItems[id]={at:Date.now(),rows:Array.isArray(r)?r:[],busy:false}; if(ROUTE.name==='flowdetail'&&ROUTE.id===id&&!typingInView()&&!$('.veil')) render(); },()=>{ cngItems[id]={at:Date.now(),rows:(c&&c.rows)||[],busy:false}; }); }
+function cngItemsHTML(f){ cngItemsLoad(f.id); const c=cngItems[f.id], rows=(c&&c.rows)||null; if(rows&&!rows.length) return '';
+  const g=rows?rows.filter(r=>r.garuda).length:0;
+  return '<div class="card" id="fl-poitems" style="margin-bottom:12px"><div class="row" style="padding:12px 16px;gap:8px;flex-wrap:wrap;align-items:center"><b style="flex:1">Items on this PO / WO</b>'+(rows?'<span class="tag t-ok">'+g+' to Garuda</span>'+(rows.length-g?'<span class="tag t-hold">'+(rows.length-g)+' not a Garuda item</span>':''):'')+'</div>'+
+    (rows==null?'<div class="hint" style="padding:0 16px 12px">Loading…</div>'
+      :'<table class="cards"><thead><tr><th>Item</th><th>Qty</th><th>Rate</th><th></th></tr></thead><tbody>'+rows.map(r=>'<tr><td><b>'+esc(r.item_name||r.item_code)+'</b>'+(r.item_code?'<div class="hint num">'+esc(r.item_code)+'</div>':'')+'</td><td class="num">'+esc(String(Number(r.qty)||0))+' '+esc(r.unit||'')+'</td><td class="num">'+esc(r.rate||'—')+'</td><td style="text-align:right">'+(r.garuda?'<span class="tag t-ok">Garuda</span>':'<span class="tag t-hold">Not a Garuda item</span>')+'</td></tr>').join('')+'</tbody></table>'+
+       (rows.length-g?'<div class="hint" style="padding:8px 16px 12px">Items marked “Not a Garuda item” stay on this PO in SETU. They get no received quantity, no QR stickers and no stock.</div>':''))+'</div>'; }
 const SETU_FLOWS=()=>DB.flows.filter(f=>!isDirectFlow(f));          // what SETU's own lists show
 const canRaiseDirect=()=>!!(ME&&(ME.owner||ME.admin||ME.cngPo));    // "Can raise CNG PO/WO" tick
 let garDock={inward:[],approvals:[],pos:[],grns:[],at:0,loading:false,err:''};
@@ -5085,13 +5106,15 @@ function garMatchItem(desc){ const list=DB.garudaItems||[], A=garToks(desc); if(
   const toks=garItemToks(list); let best=null,bs=0;
   for(const it of list){ const B=toks.get(it.code); if(!B||!B.length) continue; const x=garScore(A,B); if(x>bs||(x===bs&&best&&(it.name||'').length<(best.name||'').length)){bs=x;best=it;} }
   return best&&bs>=0.45?{item:best,score:bs,sure:bs>=0.7}:null; }
-const garPoLineFrom=l=>{ const m=garMatchItem(l.desc); return {code:m&&m.sure?m.item.code:'',name:m&&m.sure?m.item.name:'',desc:l.desc||'',qty:l.qty||'',unit:l.unit||'NOS',rate:l.rate||'',hint:m&&!m.sure?m.item:null}; };
+const garPoLineFrom=l=>{ const cm=String(l.desc||'').match(/\(([A-Z]\d{4,})\)/i), byCode=cm?garResolveItem(cm[1]):null;   // v170: an ERP code printed in the line wins
+  const m=byCode?{item:byCode,score:1,sure:true}:garMatchItem(l.desc); return {code:m&&m.sure?m.item.code:'',name:m&&m.sure?m.item.name:'',desc:l.desc||'',qty:l.qty||'',unit:l.unit||'NOS',rate:l.rate||'',hint:m&&!m.sure?m.item:null}; };
 /* one PO line as a labelled box: Item (master) · Order qty · Unit (drop-down) · Rate. cls = gpl | gm | po */
-function garPoLineHtml(cls,ln,at,dl,dis,canDel){
+const garOtherNote=ln=>(ln.code||ln.desc)?'<span class="tag t-hold" style="font-size:10px">Not a Garuda item</span> stays on the PO in SETU only':'—';
+function garPoLineHtml(cls,ln,at,dl,dis,canDel,other){
   const d=dis?' disabled':'', u=String(ln.unit||'NOS').toUpperCase(), units=PO_UNITS.includes(u)?PO_UNITS:PO_UNITS.concat([u]);
   return '<div class="po-line" style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:6px">'+
-    (ln.desc?'<div class="hint" style="margin-bottom:4px"><b>From PDF:</b> '+esc(ln.desc)+(ln.code?'':ln.hint?' <span class="tag t-hold" style="font-size:10px">not sure</span> closest: <button type="button" class="btn ghost sm '+cls+'-pick"'+at+' data-code="'+esc(ln.hint.code)+'" style="padding:0 6px">'+esc(ln.hint.name)+' ('+esc(ln.hint.code)+')</button>':' <span class="tag t-hold" style="font-size:10px">pick the item</span>')+'</div>':'')+
-    '<div><label style="font-size:12px;margin:0 0 2px">Item (CNG master)</label><input class="'+cls+'-code"'+at+' type="text" list="'+dl+'" placeholder="code or name" value="'+esc(ln.code)+'"'+d+'><div class="'+cls+'-name hint"'+at+' style="font-size:12px;min-height:16px">'+esc(ln.name||'—')+'</div></div>'+
+    (ln.desc?'<div class="hint" style="margin-bottom:4px"><b>From PDF:</b> '+esc(ln.desc)+(ln.code?'':ln.hint?' <span class="tag t-hold" style="font-size:10px">not sure</span> closest: <button type="button" class="btn ghost sm '+cls+'-pick"'+at+' data-code="'+esc(ln.hint.code)+'" style="padding:0 6px">'+esc(ln.hint.name)+' ('+esc(ln.hint.code)+')</button>':(other?'':' <span class="tag t-hold" style="font-size:10px">pick the item</span>'))+'</div>':'')+
+    '<div><label style="font-size:12px;margin:0 0 2px">'+(other?'Item — pick it from the Garuda master if it is there':'Item (CNG master)')+'</label><input class="'+cls+'-code"'+at+' type="text" list="'+dl+'" placeholder="'+(other?'Garuda code, or the item name':'code or name')+'" value="'+esc(ln.code)+'"'+d+'><div class="'+cls+'-name hint"'+at+' style="font-size:12px;min-height:16px">'+(ln.name?esc(ln.name)+(other?' <span class="tag t-ok" style="font-size:10px">Garuda</span>':''):other?garOtherNote(ln):'—')+'</div></div>'+
     '<div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:4px">'+
     '<div><label style="font-size:12px;margin:0 0 2px">Order qty</label><input class="'+cls+'-qty"'+at+' type="number" min="0" step="any" value="'+esc(ln.qty)+'" style="width:96px"'+d+'></div>'+
     '<div><label style="font-size:12px;margin:0 0 2px">Unit</label><select class="'+cls+'-unit"'+at+' style="width:92px"'+d+'>'+units.map(x=>'<option'+(x===u?' selected':'')+'>'+x+'</option>').join('')+'</select></div>'+
@@ -5349,8 +5372,11 @@ function garIssue(){
   if(!store&&!site) return '<div class="card pad"><p class="hint" style="margin:0">You don’t have a Garuda work role. Ask an admin for <b>store</b> or <b>site</b> access to issue or allot.</p></div>';
   const mode=garudaIssueMode||'issue', inp=garudaIssueInput||'scan';
   let html='<p class="hint" style="margin:0 0 12px;max-width:680px">Issue sends the QR out of the warehouse. When it reaches the facility, scan it and mark it allotted. Issued history is under History.</p>';
-  html+=garSeg(mode,[['issue','Issue'],['allot','Allot at facility']],'data-issmode');
+  const wait=tags.filter(garAllotWait).length;
+  html+=garSeg(mode,[['issue','Issue'],['allot','Allot at facility']].concat(allotOkCan()?[['approve','Approve allotments'+(allotOkRows().length?' ('+allotOkRows().length+')':'')]]:[]),'data-issmode');
+  if(mode==='approve'&&allotOkCan()) return html+allotOkHTML();
   html+=garSeg(inp,[['scan','Scan'],['manual','Select manually']],'data-issinput');
+  if(mode==='allot'&&wait&&!allotOkCan()) html+='<div class="banner hold" style="margin-bottom:12px"><div><b>'+wait+' allotment'+(wait===1?' is':'s are')+' waiting for approval</b><div class="hint" style="color:var(--hold)">'+esc((DB.allotOk&&DB.allotOk.approvers)||'Saurabh Pandey / Vivek Sharma')+' approve'+(((DB.allotOk&&DB.allotOk.approvers)||'/').indexOf('/')>-1?'':'s')+' them (either one). Until then they cannot be marked consumed.</div></div></div>';
   if(mode==='allot'){
     const issued=(DB.garudaTags||[]).filter(t=>t.status==='issued');
     if(inp==='scan') return html+'<div class="card pad"><button class="btn primary" id="g-scan2">📷 Scan an issued QR to allot</button><div class="hint" style="margin-top:6px">Scan the QR once it reaches the facility. The details page opens after the scan.</div></div>';
@@ -5458,7 +5484,7 @@ function garQrTags(){
     chip('all','All ('+tags.length+')')+chip('in_store','In store')+chip('issued','Issued')+chip('allotted','Allotted')+chip('consumed','Consumed')+chip('returned','Returned')+
     '<input id="g-stocksearch" type="text" placeholder="Search QR, item, station, person, PO, GRN" value="'+esc(garudaStockQ)+'" style="flex:1;min-width:200px"></div>'+
     '<table class="cards"><thead><tr><th>QR code</th><th>Item</th><th>Status</th><th>Where</th><th></th></tr></thead><tbody>'+
-    (rows.length?rows.map(t=>{const s=CNG_ST[t.status]||['t-wait',t.status]; return '<tr data-del="tag:'+esc(t.id)+'"><td class="num"><b>'+esc(t.id)+'</b></td><td>'+esc(t.item_code)+' <span class="hint">'+esc(t.item_name||'')+'</span></td><td><span class="tag '+s[0]+'" style="font-size:11px">'+s[1]+'</span></td><td class="hint meta">'+esc(t.station_no||'—')+(t.issued_to?' · '+esc(t.issued_to):'')+'</td><td style="text-align:right"><button class="btn sm" data-tag="'+esc(t.id)+'">Open</button></td></tr>';}).join('')
+    (rows.length?rows.map(t=>{const s=garSt(t); return '<tr data-del="tag:'+esc(t.id)+'"><td class="num"><b>'+esc(t.id)+'</b></td><td>'+esc(t.item_code)+' <span class="hint">'+esc(t.item_name||'')+'</span></td><td><span class="tag '+s[0]+'" style="font-size:11px">'+s[1]+'</span></td><td class="hint meta">'+esc(t.station_no||'—')+(t.issued_to?' · '+esc(t.issued_to):'')+'</td><td style="text-align:right"><button class="btn sm" data-tag="'+esc(t.id)+'">Open</button></td></tr>';}).join('')
       :'<tr><td colspan="5"><div class="empty" style="padding:18px"><p class="hint">No QR matches.</p></div></td></tr>')+
     '</tbody></table></div>';
 }
@@ -5551,7 +5577,7 @@ function garQrDialog(title,tags){
           try{ new QRCode(box,{text:garTagUrl(t.id),width:118,height:118,correctLevel:QRCode.CorrectLevel.M}); }catch(e){}
           const cap=document.createElement('div'); cap.className='num'; cap.style.cssText='margin-top:6px;font-size:12px;font-weight:600'; cap.textContent=t.id; cell.appendChild(cap);
           // 131: every sticker shows where it is; an allotted (fitted) one is highlighted
-          const stl=CNG_ST[t.status]||['t-wait',t.status||''], lab=document.createElement('div'); lab.style.cssText='margin-top:4px';
+          const stl=garSt(t), lab=document.createElement('div'); lab.style.cssText='margin-top:4px';
           lab.innerHTML='<span class="tag '+stl[0]+'" style="font-size:10.5px">'+esc(stl[1])+(t.status==='allotted'&&t.station_no?' · '+esc(t.station_no):'')+'</span>'; cell.appendChild(lab);
           if(t.status==='allotted'){ cell.style.borderColor='#16A34A'; cell.style.borderWidth='3px'; cell.style.background='#ECFDF3'; }
           cell.onclick=()=>{ cl(); setTimeout(()=>cngTagPanel(t.id),0); };
@@ -5635,7 +5661,8 @@ function wireGaruda(v){
   $$('[data-stnitemqr]',v).forEach(b=>b.onclick=()=>{ const code=b.dataset.stnitemqr; garQrDialog('QR — '+code+' · station '+garudaStationSel,(DB.garudaTags||[]).filter(t=>t.item_code===code&&t.station_no===garudaStationSel&&t.status!=='in_store')); });
   $$('[data-hist]',v).forEach(b=>b.onclick=()=>{ garudaHistTab=b.dataset.hist; render(); });
   // Issue section toggles (Issue / Allot, Scan / Manual) and Consumed stage (On site / Warehouse)
-  $$('[data-issmode]',v).forEach(b=>b.onclick=()=>{ garudaIssueMode=b.dataset.issmode; render(); });
+  $$('[data-issmode]',v).forEach(b=>b.onclick=()=>{ garudaIssueMode=b.dataset.issmode; if(garudaIssueMode==='approve') loadAllotOk().then(()=>{ if(ROUTE.name==='garuda'&&!$('.veil')) render(); }); render(); });
+  wireAllotOk(v);
   $$('[data-issinput]',v).forEach(b=>b.onclick=()=>{ garudaIssueInput=b.dataset.issinput; render(); });
   $$('[data-constage]',v).forEach(b=>b.onclick=()=>{ garudaConsumeStage=b.dataset.constage; render(); });
   // Garuda Admin masters (item / station)
@@ -5692,6 +5719,8 @@ function wireGaruda(v){
 }
 
 /* ---------- CNG QR lifecycle: scan / find a sticker, then act on it ---------- */
+const garAllotWait=t=>!!(t&&t.status==='allotted'&&t.allot_status==='pending');
+const garSt=t=>garAllotWait(t)?['t-hold','Allotted · waiting approval']:(CNG_ST[t.status]||['t-wait',t.status||'']);
 const CNG_ST={in_store:['t-ok','In store'],issued:['t-prog','Issued'],allotted:['t-wait','Allotted'],consumed:['t-hold','Consumed'],returned:['t-bad','Returned'],replaced:['t-bad','Replaced']};
 async function cngFetchTag(code){ const {data}=await SB.from('cng_tags').select('*').eq('id',(code||'').trim().toUpperCase()).maybeSingle(); return data||null; }
 async function cngReload(tagId){
@@ -5787,10 +5816,52 @@ function cngIssueDialog(t,parentClose){
       busy(true); try{ await rpc('cng_issue',{p_tag:t.id,p_station:stn,p_to:to,p_by_name:by,p_issue_date:dt}); cl(); if(parentClose)parentClose(); await cngReload(t.id); toast('Issued.','ok'); }
       catch(e){ busy(false); $('#is-err',mv).textContent=(e.message||'').replace(/^.*?: /,''); return; } busy(false); }; }});
 }
+/* v170 (142): allotments wait for Saurabh Pandey or Vivek Sharma (either one). DB.allotOk = {can, approvers, rows}. */
+let allotSel=new Set(), allotBusy=false;
+async function loadAllotOk(){ if(allotBusy) return; allotBusy=true;
+  try{ const r=await rpc('cng_allot_pending',{},true); DB.allotOk={can:!!(r&&r.can),approvers:(r&&r.approvers)||'',rows:(r&&Array.isArray(r.rows))?r.rows:[],at:Date.now()}; }
+  catch(e){ if(!DB.allotOk) DB.allotOk={can:false,approvers:'',rows:[],at:Date.now()}; }
+  allotBusy=false; const ids=new Set((DB.allotOk.rows||[]).map(x=>x.id)); allotSel.forEach(id=>{ if(!ids.has(id)) allotSel.delete(id); }); }
+const allotOkCan=()=>!!(DB.allotOk&&DB.allotOk.can);
+const allotOkRows=()=>(DB.allotOk&&DB.allotOk.rows)||[];
+function allotOkHTML(){
+  if(!DB.allotOk) return '<div class="card pad"><p class="hint" style="margin:0">Loading…</p></div>';
+  if(!allotOkCan()) return '<div class="card pad"><p class="hint" style="margin:0">Allotments are approved by <b>'+esc(DB.allotOk.approvers||'Saurabh Pandey / Vivek Sharma')+'</b>. There is nothing for you to approve here.</p></div>';
+  const rows=allotOkRows(), n=allotSel.size, all=rows.length>0&&rows.every(r=>allotSel.has(r.id));
+  return '<div class="card" id="ao-root"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line);gap:8px;flex-wrap:wrap;align-items:center"><h3 style="margin:0;flex:1">Allotments waiting for approval</h3><span class="tag t-hold">'+rows.length+'</span><button class="btn ghost sm" id="ao-refresh">Refresh</button></div>'+
+    '<p class="hint" style="margin:10px 16px 0">A sticker marked allotted (fitted) at a station waits here. Either approver is enough. A rejected one goes back to “Issued”, so it can be allotted again.</p>'+
+    (rows.length?'<div class="row" style="padding:10px 16px;gap:8px;flex-wrap:wrap;align-items:center"><label style="margin:0;display:flex;gap:6px;align-items:center;font-weight:500"><input type="checkbox" id="ao-all"'+(all?' checked':'')+' style="width:auto"> Select all</label><span class="hint" style="margin:0;flex:1">'+(n?n+' selected':'Tick the ones to decide')+'</span>'+
+        '<button class="btn primary sm" id="ao-yes"'+(n?'':' disabled')+'>Approve'+(n?' '+n:'')+'</button><button class="btn bad sm" id="ao-no"'+(n?'':' disabled')+'>Reject'+(n?' '+n:'')+'</button></div>'+
+      '<table class="cards"><thead><tr><th></th><th>QR</th><th>Item</th><th>Station</th><th>Allotted by</th><th>When</th></tr></thead><tbody>'+
+      rows.map(r=>'<tr><td style="width:34px"><input type="checkbox" class="ao-tick" data-id="'+esc(r.id)+'"'+(allotSel.has(r.id)?' checked':'')+' style="width:auto" aria-label="Select '+esc(r.id)+'"></td><td class="num"><b>'+esc(garTagCode(r.id))+'</b></td><td>'+esc(r.item_name||r.item_code)+'<div class="hint num">'+esc(r.item_code||'')+'</div></td><td>'+esc(r.station_no||'—')+(r.issued_to?'<div class="hint">to '+esc(r.issued_to)+'</div>':'')+'</td><td>'+esc(r.allotted_by||'—')+(r.entered_by&&r.entered_by!==r.allotted_by?'<div class="hint">entered by '+esc(r.entered_by)+'</div>':'')+(r.photo?'<div class="hint">📷 photo attached</div>':'')+'</td><td class="hint">'+(r.allotted_at?esc(fmtDT(ts(r.allotted_at))):'—')+'</td></tr>').join('')+'</tbody></table>'
+      :'<div class="empty" style="padding:22px 16px"><p class="hint" style="margin:0">Nothing is waiting for approval.</p></div>')+'</div>'; }
+function wireAllotOk(v){
+  const again=()=>{ if(ROUTE.name==='allotok'||ROUTE.name==='garuda') render(); else paintNav(); };
+  if($('#ao-refresh',v)) $('#ao-refresh',v).onclick=async()=>{ await loadAllotOk(); again(); };
+  if($('#ao-all',v)) $('#ao-all',v).onchange=e=>{ if(e.target.checked) allotOkRows().forEach(r=>allotSel.add(r.id)); else allotSel.clear(); again(); };
+  $$('.ao-tick',v).forEach(c=>c.onchange=()=>{ if(c.checked) allotSel.add(c.dataset.id); else allotSel.delete(c.dataset.id); again(); });
+  if($('#ao-yes',v)) $('#ao-yes',v).onclick=()=>allotDecide(Array.from(allotSel),true,again);
+  if($('#ao-no',v)) $('#ao-no',v).onclick=()=>allotDecide(Array.from(allotSel),false,again); }
+/* approve at once; a rejection asks for the reason first. Any number of taps = one action. */
+function allotDecide(ids,ok,done){ if(!ids.length) return;
+  const run=async(reason,onErr)=>{ if(allotDecide._busy) return; allotDecide._busy=true; busy(true);
+    try{ const n=await rpc('cng_allot_decide',{p_tags:ids,p_ok:ok,p_reason:reason||''}); ids.forEach(id=>allotSel.delete(id));
+      await loadAllotOk(); if(garudaLoaded){ if(ids.length===1) await cngReload(ids[0]); else await loadGaruda(true); }
+      busy(false); allotDecide._busy=false; toast((Number(n)||ids.length)+' allotment'+((Number(n)||ids.length)===1?'':'s')+(ok?' approved.':' rejected — back to Issued.'),'ok'); if(done) done(); return true; }
+    catch(e){ busy(false); allotDecide._busy=false; await loadAllotOk(); if(onErr) onErr(((e&&e.message)||'Could not save.').replace(/^.*?: /,'')); else fail(e); if(done) done(); return false; } };
+  if(ok) return run('');
+  modal({title:'Reject '+ids.length+' allotment'+(ids.length===1?'':'s'),
+    body:'<p class="hint" style="margin-top:0">The sticker'+(ids.length===1?' goes':'s go')+' back to “Issued” and can be allotted again. The person who allotted is told the reason.</p><label for="ar-why">Reason</label><textarea id="ar-why" rows="3" placeholder="Why is this allotment not right?"></textarea><div id="ar-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div>',
+    footer:'<button class="btn" data-x>Cancel</button><button class="btn bad" id="ar-go">Reject</button>',
+    onOpen:(mv,cl)=>{ $('#ar-go',mv).onclick=async()=>{ const why=$('#ar-why',mv).value.trim(), err=$('#ar-err',mv); err.textContent=''; if(why.length<3) return err.textContent='Write the reason for rejecting.';
+      $('#ar-go',mv).disabled=true; const fine=await run(why,m=>{ err.textContent=m; const b=$('#ar-go',mv); if(b) b.disabled=false; }); if(fine) cl(); }; }}); }
+function viewAllotOk(){ head('Garuda allotments','Approve or reject stickers marked allotted at a station');
+  if(!DB.allotOk||Date.now()-DB.allotOk.at>20000){ loadAllotOk().then(()=>{ if(ROUTE.name==='allotok'&&!$('.veil')) render(); }); if(!DB.allotOk) return allotOkHTML(); }
+  return (canUseGaruda()?'<div class="row" style="margin-bottom:12px"><button class="btn sm" id="ao-gar">← Open Garuda</button></div>':'')+allotOkHTML(); }
 /* Allot at facility — who allotted it, and an optional item photo */
 function cngAllotDialog(t,parentClose){
   modal({title:'Allot '+t.id,
-    body:'<p class="hint" style="margin-top:0">Mark this QR fitted at the station. The time is saved automatically.</p>'+
+    body:'<p class="hint" style="margin-top:0">Mark this QR fitted at the station. The time is saved automatically.'+(allotOkCan()?'':' It then goes to <b>'+esc((DB.allotOk&&DB.allotOk.approvers)||'Saurabh Pandey / Vivek Sharma')+'</b> for approval (either one).')+'</p>'+
       '<div><label for="al-by">Allotted by</label><input id="al-by" type="text" value="'+esc((ME&&ME.name)||'')+'" placeholder="Who fitted it"></div>'+
       '<div style="margin-top:10px"><label for="al-photo">Item photo <span class="hint" style="font-weight:400">optional</span></label><input id="al-photo" type="file" accept="image/*" capture="environment"></div>'+
       '<div id="al-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div>',
@@ -5807,7 +5878,8 @@ function cngAllotDialog(t,parentClose){
           catch(_){ note=' (the photo could not be saved — allotted without it)'; } }
         btn.textContent='Saving…';
         await rpc('cng_allot',{p_tag:t.id,p_photo:path,p_by_name:by});
-        cl(); if(parentClose)parentClose(); await cngReload(t.id); toast('Allotted'+note+'.','ok');
+        cl(); if(parentClose)parentClose(); await cngReload(t.id); const now=(DB.garudaTags||[]).find(x=>x.id===t.id);
+        toast(garAllotWait(now)?'Marked allotted'+note+'. It now waits for approval by '+((DB.allotOk&&DB.allotOk.approvers)||'Saurabh Pandey / Vivek Sharma')+'.':'Allotted'+note+'.','ok'); loadAllotOk().then(()=>{ if(ROUTE.name==='garuda'&&!$('.veil')) render(); });
       }catch(e){ btn.disabled=false; btn.textContent='Mark allotted'; err.textContent=((e&&e.message)||'Could not allot.').replace(/^.*?: /,''); } }; }});
 }
 /* Consume on site — who consumed it, and a short remark */
@@ -6890,7 +6962,8 @@ function viewFlowDetail(id){
   if(cngMulti(f)) left+=cngKidsHTML(f);
   if(cngChild(f)){ const par=DB.flows.find(x=>x.id===f.fields.parent_indent);
     left+='<div class="banner" id="fl-poparent" style="margin-bottom:12px"><div style="flex:1;min-width:0"><b>PO / WO '+esc(f.fields.po_no||'')+'</b> under indent <b>'+esc(f.fields.parent_ref||'')+'</b>'+(f.fields.indent_title?' · '+esc(f.fields.indent_title):'')+
-      '<div class="hint" style="margin-top:3px">'+(f.fields.indent_remarks?esc(remarkShort(f.fields.indent_remarks))+' · ':'')+'This PO / WO has its own approvals and its own GRN. If it is rejected it comes back to the person who uploaded it.</div></div>'+(par?'<button class="btn sm" data-pogo="'+esc(par.id)+'">Open the indent</button>':'')+'</div>'; }
+      '<div class="hint" style="margin-top:3px">'+(f.fields.indent_remarks?esc(remarkShort(f.fields.indent_remarks))+' · ':'')+'This PO / WO has its own approvals and its own GRN. If it is rejected it comes back to the person who uploaded it.</div></div>'+(par?'<button class="btn sm" data-pogo="'+esc(par.id)+'">Open the indent</button>':'')+'</div>';
+    left+=cngItemsHTML(f); }
   if(f.paGate&&f.paTerms){ const started=flowPaStarted(f), tot=f.paCount||1;
     left+='<div class="card pad" id="fl-pabar" style="margin-bottom:12px;padding:10px 16px"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><b>Payment Advice</b>'+
       '<span class="tag '+(f.paTerms==='advance'?'t-hold':'t-ok')+'">'+(f.paTerms==='advance'?'Advance':'Credit')+'</span>'+
@@ -7424,6 +7497,9 @@ function flowAct(stepId,kind){
   const cngGrn=!!(f&&f.department==='CNG'&&s.stage==='GRN'&&s.substep===1);
   const cngPO=!!(f&&f.department==='CNG'&&/^Purchase/.test(s.stage||'')&&s.substep===1);
   const poMulti=cngPO&&s.action==='pomulti';      // v167: adds one PO / WO under the indent (its own file)
+  const poOther=cngPO&&(poMulti||cngChild(f));    // v170 (142): such a PO may carry items that are not in the Garuda master
+  const grnNoGar=cngGrn&&cngChild(f)&&f.fields.garuda_lines!=null&&Number(f.fields.garuda_lines)===0;   // nothing on this PO goes to Garuda
+  let poOtherOk=null;
   // the CNG PO/GRN steps use their own structured forms + photos, not the old per-station site-photo path
   const siteStep=isSiteStep(s)&&!cngGrn&&!cngPO;
   const grn={no:'',date:'',invoice:'',invDate:'',invPhoto:[],ewayPhoto:[],poLines:[],free:[{code:'',acc:'',rate:''}]};
@@ -7434,7 +7510,9 @@ function flowAct(stepId,kind){
   let body='<p style="margin-top:0">'+esc(s.label)+'</p>';
   if(cngGrn){
     body+='<div class="card pad" style="margin:4px 0 2px"><div class="row" style="align-items:center;gap:8px;margin-bottom:6px"><h4 style="margin:0;font-size:13px;flex:1">Goods received (GRN)</h4><button class="btn sm primary" id="gr-upload" type="button">⬆ Upload GRN</button></div>'+
-      '<p class="hint" style="margin:0 0 10px">Attach the GRN PDF to auto-fill, then enter how many of each item came in <b>now</b>. One QR sticker is made per unit received, when the GRN is finally approved. A delivery can be partial — the rest of the PO stays open for later.</p>'+
+      '<p class="hint" style="margin:0 0 10px">'+(grnNoGar?'<b>This PO has no Garuda item.</b> Attach the GRN and fill in its number and date. No quantities are needed and no QR stickers are made.'
+        :'Attach the GRN PDF to auto-fill, then enter how many of each item came in <b>now</b>. One QR sticker is made per unit received, when the GRN is finally approved. A delivery can be partial — the rest of the PO stays open for later.'+
+          (cngChild(f)&&Number(f.fields.other_lines)>0?' <b>'+esc(String(f.fields.other_lines))+' other item'+(Number(f.fields.other_lines)===1?' on this PO is':'s on this PO are')+' not Garuda item'+(Number(f.fields.other_lines)===1?'':'s')+'</b> — no quantity is entered for '+(Number(f.fields.other_lines)===1?'it':'them')+'.':''))+'</p>'+
       '<div class="grid g2" style="gap:10px">'+
       '<div><label for="gr-no">GRN number</label><input id="gr-no" type="text"></div>'+
       '<div><label for="gr-date">GRN date</label><input id="gr-date" type="date"></div>'+
@@ -7448,13 +7526,16 @@ function flowAct(stepId,kind){
   }
   if(cngPO){
     body+='<div class="card pad" style="margin:4px 0 2px"><div class="row" style="align-items:center;gap:8px;margin-bottom:6px"><h4 style="margin:0;font-size:13px;flex:1">Purchase order</h4><button class="btn sm primary" id="po-upload" type="button">⬆ Upload PO</button></div>'+
-      '<p class="hint" style="margin:0 0 10px">Raising a PO makes no QR codes — those are generated at GRN, for the quantity actually received. Attach the PO PDF below and its fields fill in; pick each item from the CNG master so the ERP code is set.</p>'+
+      '<p class="hint" style="margin:0 0 10px">'+(poOther?'Attach the PO PDF below and its items fill in. An item found in the <b>Garuda master</b> goes to Garuda (GRN quantity, QR stickers, stock). An item that is not in the master stays on this PO in SETU only.'
+        :'Raising a PO makes no QR codes — those are generated at GRN, for the quantity actually received. Attach the PO PDF below and its fields fill in; pick each item from the CNG master so the ERP code is set.')+'</p>'+
       '<div class="grid g3" style="gap:10px"><div><label for="po-no">PO number</label><input id="po-no" type="text" placeholder="PD26…"></div>'+
       '<div><label for="po-ven">Vendor</label><input id="po-ven" type="text"></div>'+
       '<div><label for="po-exp">Expected date <span class="hint" style="font-weight:400">optional</span></label><input id="po-exp" type="date"></div></div>'+
       '<div id="po-lines" style="margin-top:10px"></div>'+
       '<button class="btn sm" id="po-add" type="button" style="margin-top:8px">+ Add item</button>'+
+      '<div id="po-sum" class="hint" style="margin-top:8px;font-weight:600"></div>'+
       '<div id="po-note" class="hint" style="margin-top:6px"></div>'+
+      '<div id="po-confirm"></div>'+
       '<datalist id="cng-po-items-dl"></datalist></div>';
   }
   const paNew=!!(f&&f.paGate&&s.action==='payment'), paNo=flowPaNo(s.branch)||1;      // v158 (128): type and terms instead of full / partial
@@ -7513,6 +7594,7 @@ function flowAct(stepId,kind){
         if($('#gr-upload',mv)) $('#gr-upload',mv).onclick=()=>{ const i=$('#fa-files input',mv); if(i) i.click(); };
         const note=$('#gr-note',mv);
         const paintLines=()=>{ const box=$('#fa-grn-lines',mv); if(!box) return;
+          if(grnNoGar){ box.innerHTML=''; return; }
           if(grn.poLines.length){
             box.innerHTML='<div class="hint" style="margin-bottom:6px">Receive against the purchase order — enter how many came in now (max = still open).</div>'+
               grn.poLines.map((ln,i)=>'<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:6px">'+
@@ -7535,7 +7617,7 @@ function flowAct(stepId,kind){
             if($('#gf-add',box)) $('#gf-add',box).onclick=()=>{ grn.free.push({code:'',acc:'',rate:''}); paintLines(); };
           } };
         paintLines();
-        rpc('cng_po_open',{p_request:f.id}).then(rows=>{ grn.poLines=(rows||[]).filter(r=>Number(r.remaining)>0).map(r=>({po_line_id:r.po_line_id,item_code:r.item_code,item_name:r.item_name,unit:r.unit,rate:r.rate,ordered:Number(r.ordered),received:Number(r.received),remaining:Number(r.remaining),take:'',photo:[]})); paintLines(); if(note&&!grn.poLines.length) note.textContent='No open PO lines for this flow — enter items by hand below.'; }).catch(()=>{});
+        rpc('cng_po_open',{p_request:f.id}).then(rows=>{ grn.poLines=(rows||[]).filter(r=>Number(r.remaining)>0).map(r=>({po_line_id:r.po_line_id,item_code:r.item_code,item_name:r.item_name,unit:r.unit,rate:r.rate,ordered:Number(r.ordered),received:Number(r.received),remaining:Number(r.remaining),take:'',photo:[]})); paintLines(); if(note&&!grn.poLines.length&&!grnNoGar) note.textContent='No open PO lines for this flow — enter items by hand below.'; }).catch(()=>{});
         grnFill=async(file)=>{ if(note) note.textContent='Reading the GRN…';
           try{ const r=await parseCngGRN(file);
             if(r.grn_no){ grn.no=r.grn_no; const el=$('#gr-no',mv); if(el) el.value=r.grn_no; }
@@ -7556,16 +7638,20 @@ function flowAct(stepId,kind){
         const noI=$('#po-no',mv); if(noI) noI.oninput=e=>po.no=e.target.value;
         const venI=$('#po-ven',mv); if(venI) venI.oninput=e=>po.vendor=e.target.value;
         const expI=$('#po-exp',mv); if(expI) expI.oninput=e=>po.expected=e.target.value;
-        const resolve=v=>{ const t=String(v||'').trim().toUpperCase(); return its().find(x=>x.code===t)||null; };
+        const resolve=v=>{ const t=String(v||'').trim().toUpperCase(); return its().find(x=>String(x.code).toUpperCase()===t)||null; };
+        // v170: how many lines go to Garuda and how many stay in SETU — shown all the time, and confirmed before upload
+        const poSplit=()=>{ const live=po.lines.filter(l=>(l.code||l.desc)&&Number(l.qty)>0); return {gar:live.filter(l=>resolve(l.code)),oth:live.filter(l=>!resolve(l.code))}; };
+        const poSum=()=>{ const el=$('#po-sum',mv); if(!el||!poOther) return; const x=poSplit(); const c=$('#po-confirm',mv); if(c&&poOtherOk!==null){ c.innerHTML=''; poOtherOk=null; const g=$('#fa-go',mv); if(g) g.textContent='Continue'; }
+          el.innerHTML=(x.gar.length+x.oth.length)?'<span style="color:var(--seal)">'+x.gar.length+' item'+(x.gar.length===1?' goes':'s go')+' to Garuda</span>'+(x.oth.length?' · <span style="color:var(--hold)">'+x.oth.length+(x.oth.length===1?' does':' do')+' not (not in the Garuda master)</span>':''):''; };
         const paintPO=()=>{ const box=$('#po-lines',mv); if(!box) return;
-          box.innerHTML=po.lines.map((ln,i)=>garPoLineHtml('po',ln,' data-i="'+i+'"','cng-po-items-dl',false,po.lines.length>1)).join('');
-          $$('.po-code',box).forEach(el=>el.oninput=e=>{ const i=+e.target.dataset.i, r=resolve(e.target.value); po.lines[i].code=e.target.value.trim(); po.lines[i].name=r?r.name:''; const nm=box.querySelector('.po-name[data-i="'+i+'"]'); if(nm) nm.textContent=r?r.name:'—'; });
+          box.innerHTML=po.lines.map((ln,i)=>garPoLineHtml('po',ln,' data-i="'+i+'"','cng-po-items-dl',false,po.lines.length>1,poOther)).join('');
+          $$('.po-code',box).forEach(el=>el.oninput=e=>{ const i=+e.target.dataset.i, r=resolve(e.target.value); po.lines[i].code=e.target.value.trim(); po.lines[i].name=r?r.name:''; const nm=box.querySelector('.po-name[data-i="'+i+'"]'); if(nm){ if(poOther) nm.innerHTML=r?esc(r.name)+' <span class="tag t-ok" style="font-size:10px">Garuda</span>':garOtherNote(po.lines[i]); else nm.textContent=r?r.name:'—'; } poSum(); });
           $$('.po-pick',box).forEach(b=>b.onclick=()=>{ const ln=po.lines[+b.dataset.i]; ln.code=b.dataset.code; const r=resolve(ln.code); ln.name=r?r.name:''; ln.hint=null; paintPO(); });
-          $$('.po-qty',box).forEach(el=>el.oninput=e=>po.lines[+e.target.dataset.i].qty=e.target.value);
+          $$('.po-qty',box).forEach(el=>el.oninput=e=>{ po.lines[+e.target.dataset.i].qty=e.target.value; poSum(); });
           $$('.po-unit',box).forEach(el=>el.onchange=el.oninput=e=>po.lines[+e.target.dataset.i].unit=e.target.value);
           $$('.po-rate',box).forEach(el=>el.oninput=e=>po.lines[+e.target.dataset.i].rate=e.target.value);
-          $$('.po-del',box).forEach(el=>el.onclick=()=>{ po.lines.splice(+el.dataset.i,1); paintPO(); }); };
-        paintPO();
+          $$('.po-del',box).forEach(el=>el.onclick=()=>{ po.lines.splice(+el.dataset.i,1); paintPO(); }); poSum(); };
+        paintPO(); if(poOther&&!garudaLoaded) loadGaruda().then(()=>{ if($('#po-lines',mv)) paintPO(); });
         if($('#po-add',mv)) $('#po-add',mv).onclick=()=>{ po.lines.push({code:'',name:'',desc:'',qty:'',unit:'NOS',rate:''}); paintPO(); };
         if($('#po-upload',mv)) $('#po-upload',mv).onclick=()=>{ const i=$('#fa-files input',mv); if(i) i.click(); };
         poFill=async(file)=>{ const note=$('#po-note',mv); if(note) note.textContent='Reading the PO…';
@@ -7573,7 +7659,7 @@ function flowAct(stepId,kind){
             if(r.po_no){ po.no=r.po_no; if(noI) noI.value=r.po_no; }
             if(r.vendor){ po.vendor=r.vendor; if(venI) venI.value=r.vendor; }
             if(r.lines&&r.lines.length){ po.lines=r.lines.map(garPoLineFrom); paintPO(); }
-            if(note) note.textContent=(r.lines&&r.lines.length?r.lines.length+' line(s) read — ':'Fields read — ')+'check each item is picked from the CNG master, then Continue.'+(r.site?' (PO site '+esc(r.site)+')':''); }
+            if(note) note.textContent=(r.lines&&r.lines.length?r.lines.length+' line(s) read — ':'Fields read — ')+(poOther?'check which items go to Garuda, then Continue.':'check each item is picked from the CNG master, then Continue.')+(r.site?' (PO site '+esc(r.site)+')':''); }
           catch(e){ if(note) note.textContent='Could not read that PDF automatically — enter the PO lines by hand.'; } };
       }
       $('#fa-go',mv).onclick=()=>{
@@ -7598,7 +7684,7 @@ function flowAct(stepId,kind){
         let siteTags=null;
         if(siteStep){ const r=siteTagItems(local.files,flowAct._siteMeta||{}); if(r.err) return err.textContent=r.err; siteTags=r.items; }
         let grnLots=null;
-        if(cngGrn){ const pth=list=>list&&list[0]?list[0].path:''; const inv=pth(grn.invPhoto), eway=pth(grn.ewayPhoto);
+        if(cngGrn&&!grnNoGar){ const pth=list=>list&&list[0]?list[0].path:''; const inv=pth(grn.invPhoto), eway=pth(grn.ewayPhoto);
           if(grn.poLines.length){
             grnLots=grn.poLines.filter(l=>Number(l.take)>0).map(l=>({po_line_id:l.po_line_id,item_code:l.item_code,order_qty:0,delivered_qty:Number(l.take),accepted_qty:Number(l.take),rate:l.rate||'',grn_no:grn.no||'',grn_date:grn.date||'',invoice_no:grn.invoice||'',invoice_date:grn.invDate||'',material_photo:pth(l.photo),invoice_photo:inv,eway_photo:eway,po_no:''}));
           } else {
@@ -7609,7 +7695,27 @@ function flowAct(stepId,kind){
           }
           if(!grnLots.length) return err.textContent='Enter at least one item with a quantity received now.'; }
         let poData=null;
-        if(cngPO){ const lines=po.lines.filter(l=>l.code&&Number(l.qty)>0).map(l=>({item_code:String(l.code).trim().toUpperCase(),item_name:l.name||'',unit:l.unit||'NOS',order_qty:Number(l.qty)||0,rate:l.rate||''}));
+        if(cngPO&&poOther){
+          // v170 (142): every item of the PO is kept; the ones in the Garuda master go to Garuda, the rest stay in SETU
+          const master=DB.garudaItems||[]; if(!master.length){ loadGaruda(); return err.textContent='The Garuda item list is still loading. Wait a moment and press Continue again.'; }
+          const find=v=>{ const t=String(v||'').trim().toUpperCase(); return master.find(x=>String(x.code).toUpperCase()===t)||null; };
+          const live=po.lines.filter(l=>(l.code||l.desc)&&Number(l.qty)>0);
+          const noQty=po.lines.find(l=>(l.code||l.desc)&&!(Number(l.qty)>0)); if(noQty) return err.textContent='Enter the order quantity for "'+(noQty.desc||noQty.code)+'", or remove that line.';
+          if(!live.length) return err.textContent='Add at least one item with an order quantity.';
+          if(!po.no.trim()) return err.textContent='Enter the PO number.';
+          const lines=live.map(l=>{ const r=find(l.code), cm=String(l.desc||'').match(/\(([A-Z]\d{4,})\)/i), typed=String(l.code||'').trim();
+            return r?{item_code:r.code,item_name:r.name,unit:l.unit||'NOS',order_qty:Number(l.qty)||0,rate:l.rate||''}
+              :{item_code:/^[A-Za-z]\d{4,}$/.test(typed)?typed.toUpperCase():(cm?cm[1].toUpperCase():''),item_name:String(l.desc||typed).trim().slice(0,200),unit:l.unit||'NOS',order_qty:Number(l.qty)||0,rate:l.rate||'',other:true}; });
+          const oth=lines.filter(x=>x.other), sig=JSON.stringify(lines);
+          if(oth.length&&poOtherOk!==sig){ poOtherOk=sig; const c=$('#po-confirm',mv);
+            if(c) c.innerHTML='<div class="banner hold" style="margin-top:10px"><div style="min-width:0"><b>'+(lines.length-oth.length)+' item'+(lines.length-oth.length===1?' goes':'s go')+' to Garuda, '+oth.length+(oth.length===1?' does':' do')+' not.</b>'+
+              '<div class="hint" style="color:var(--hold);margin-top:4px">These are not in the Garuda master. They stay on this PO in SETU and get no stickers or stock:</div>'+
+              '<ul style="margin:6px 0 0 18px;padding:0">'+oth.map(x=>'<li>'+esc(x.item_name||x.item_code)+' <span class="hint">× '+esc(String(x.order_qty))+'</span></li>').join('')+'</ul>'+
+              '<div class="hint" style="margin-top:6px">If one of them should go to Garuda, pick it from the master above. If this is right, press <b>Yes, upload</b>.</div></div></div>';
+            $('#fa-go',mv).textContent='Yes, upload'; return; }
+          lines.forEach(x=>{ delete x.other; });
+          poData={po:{po_no:po.no.trim(),vendor:(po.vendor||'').trim(),po_date:'',expected_date:po.expected||'',site:''},lines:lines}; }
+        else if(cngPO){ const lines=po.lines.filter(l=>l.code&&Number(l.qty)>0).map(l=>({item_code:String(l.code).trim().toUpperCase(),item_name:l.name||'',unit:l.unit||'NOS',order_qty:Number(l.qty)||0,rate:l.rate||''}));
           const master=DB.garudaItems||[];
           const bad=master.length?po.lines.find(l=>l.code&&!master.some(x=>x.code===String(l.code).trim().toUpperCase())):null;
           if(bad) return err.textContent='"'+bad.code+'" is not in the CNG item master — pick an item from the list.';
@@ -7618,14 +7724,14 @@ function flowAct(stepId,kind){
           poData={po:{po_no:po.no.trim(),vendor:(po.vendor||'').trim(),po_date:'',expected_date:po.expected||'',site:''},lines:lines}; }
         if(poMulti){ cl(); flowPinThen(async()=>{ busy(true);
             try{ const id=await rpc('cng_po_add',{p_indent:f.id,p_po:poData.po,p_lines:poData.lines,p_pin:flowCall._pin,p_files:files});
-              delete cngKids[f.id]; await load(['flows','notif']); busy(false); toast('PO / WO '+poData.po.po_no+' added. It has gone for its approvals.','ok'); render(); }
+              delete cngKids[f.id]; if(id) delete cngItems[id]; await load(['flows','notif']); busy(false); toast('PO / WO '+poData.po.po_no+' added. It has gone for its approvals.','ok'); render(); }
             catch(e){ busy(false); fail(e); } }); return; }
         cl(); flowPinThen(async()=>{
           // save each photo's station + date first; the database attaches them as the step records the files
           if(siteTags&&siteTags.length){ try{ await rpc('flow_photo_tags',{p_items:siteTags}); }catch(e){ fail(e); return; } }
           if(grnLots){ try{ await rpc('cng_save_lots',{p_request:f.id,p_lots:grnLots}); }catch(e){ fail(e); return; } }
-          if(poData){ try{ await rpc('cng_save_po',{p_request:f.id,p_po:poData.po,p_lines:poData.lines}); }catch(e){ fail(e); return; } }
-          flowCall(stepId,kind||'act',remark,files.length?files:null,dt?new Date(dt).toISOString():null,data,cngGrn?'GRN lines saved.':cngPO?'PO saved to Garuda.':(kind==='approve_cmd'?'Approved as CMD — the CMD desk is cleared.':'Signed.')); });
+          if(poData){ try{ await rpc('cng_save_po',{p_request:f.id,p_po:poData.po,p_lines:poData.lines}); delete cngItems[f.id]; }catch(e){ fail(e); return; } }
+          flowCall(stepId,kind||'act',remark,files.length?files:null,dt?new Date(dt).toISOString():null,data,cngGrn?(grnNoGar?'GRN signed.':'GRN lines saved.'):cngPO?(poOther?'PO saved.':'PO saved to Garuda.'):(kind==='approve_cmd'?'Approved as CMD — the CMD desk is cleared.':'Signed.')); });
       };
     }});
 }
@@ -8133,7 +8239,7 @@ function garConsumed(){
 /* ---- the scanned QR: one card with everything about it ---- */
 async function cngTagPanel(code){
   const t=await cngFetchTag(code); if(!t) return toast('QR not found.','bad');
-  const st=CNG_ST[t.status]||['t-wait',t.status];
+  const st=garSt(t);
   const [evr,tr]=await Promise.all([SB.from('cng_tag_events').select('action,by_name,detail,at').eq('tag_id',t.id).order('at'),rpc('cng_trace',{p_q:t.id}).catch(()=>null)]);
   const evs=(evr&&evr.data)||[];
   let line=null, rec=null, tg=null;
@@ -8144,9 +8250,11 @@ async function cngTagPanel(code){
   let actions='';
   if(t.status==='in_store'&&canGarudaStore()) actions='<button class="btn primary" data-act="issue">Issue to a station</button>';
   else if(t.status==='issued'&&canGarudaSite()) actions='<button class="btn primary" data-act="allot">Mark allotted (fitted)</button>';
+  else if(garAllotWait(t)) actions='<div class="banner hold" style="margin:0"><div><b>Waiting for approval</b><div class="hint" style="color:var(--hold)">'+esc((DB.allotOk&&DB.allotOk.approvers)||'Saurabh Pandey / Vivek Sharma')+' must approve this allotment (either one). It can be marked consumed after that.</div></div></div>'+
+      (allotOkCan()?'<button class="btn primary" data-act="allotyes">Approve this allotment</button><button class="btn bad" data-act="allotno">Reject this allotment</button>':'');
   else if(t.status==='allotted'&&canGarudaSite()) actions='<button class="btn primary" data-act="consume">Mark consumed</button>';
   else if(t.status==='consumed'&&canGarudaStore()) actions='<button class="btn primary" data-act="return">Accept return at store</button>';
-  const canReplace=['in_store','issued','allotted'].indexOf(t.status)>-1&&(canGarudaStore()||canGarudaSite());
+  const canReplace=['in_store','issued','allotted'].indexOf(t.status)>-1&&!garAllotWait(t)&&(canGarudaStore()||canGarudaSite());
   const sec=(title,inner)=>inner?'<div class="gtr-step" style="margin-top:10px"><div class="gtr-n">'+esc(title)+'</div>'+inner+'</div>':'';
   const appr=rec?(rec.approvals||[]).map(a=>[a.label.replace(/^Approve GRN — /,''),a.status==='done'?(a.by||'')+(a.at?' · '+fmtDT(ts(a.at)):''):a.status==='pending'?'With them now':'Waiting']):[];
   modal({title:t.id,
@@ -8156,7 +8264,9 @@ async function cngTagPanel(code){
       sec('PO info',garFacts([['PO',t.po_no||po.po_no],['Vendor',t.vendor||po.vendor],['PO raised',po.raised_at?fmtD(ts(po.raised_at)):''],['Rate',t.rate?'₹'+t.rate:(line&&line.rate?'₹'+line.rate:'')],['Ordered',line?(line.ordered+' '+(line.unit||'')):'']])+garFileBtns(tr&&tr.po_files))+
       sec('GRN info',garFacts([['GRN',t.grn_no||(rec&&rec.grn_no)],['GRN date',rec?garDay(rec.grn_date):''],['Invoice',rec?((rec.invoice_no||'')+(rec.invoice_date?' · '+garDay(rec.invoice_date):'')):''],['Taken by',rec?((rec.taken_by||'')+(rec.taken_at?' · '+fmtDT(ts(rec.taken_at)):'')):''],['QR range',rec&&rec.series_from?(rec.series_from+(rec.series_to&&rec.series_to!==rec.series_from?' → '+rec.series_to:'')):'']].concat(appr))+
         (rec?garPhotoBtns([{path:rec.material_photo,label:'Material'},{path:rec.invoice_photo,label:'Invoice'},{path:rec.eway_photo,label:'E-way bill'}]):''))+
-      sec('Where it is now',garFacts([['Station',t.station_no],['Issued to',t.issued_to],['Issue date',t.issued_at?fmtD(ts(t.issued_at)):''],['Issued by',t.issued_by_name],['Allotted by',t.allotted_by_name],['Consumed by',t.consumed_by_name],['Remark',t.consume_remark],['Accepted back by',t.returned_by_name],['Replaces',t.replaced_from],['Replaced by',replacedBy?replacedBy.id:'']])+
+      sec('Where it is now',garFacts([['Station',t.station_no],['Issued to',t.issued_to],['Issue date',t.issued_at?fmtD(ts(t.issued_at)):''],['Issued by',t.issued_by_name],['Allotted by',t.allotted_by_name],['Allotment',garAllotWait(t)?'Waiting for approval':(t.status!=='issued'&&t.allot_status==='approved'&&t.allot_decided_by_name)?'Approved by '+t.allot_decided_by_name+(t.allot_decided_at?' · '+fmtDT(ts(t.allot_decided_at)):''):''],
+        ['Last allotment rejected',(t.status==='issued'&&t.allot_reject_reason)?(t.allot_rejected_by_name||'')+(t.allot_rejected_at?' · '+fmtDT(ts(t.allot_rejected_at)):'')+' — '+t.allot_reject_reason:''],
+        ['Consumed by',t.consumed_by_name],['Remark',t.consume_remark],['Accepted back by',t.returned_by_name],['Replaces',t.replaced_from],['Replaced by',replacedBy?replacedBy.id:'']])+
         (t.allot_photo?garPhotoBtns([{path:t.allot_photo,label:'Allot photo'}]):''))+
       '<div class="grid" style="gap:9px;margin-top:14px">'+actions+(canReplace?'<button class="btn" data-act="replace">Replace a damaged sticker</button>':'')+'<button class="btn" data-act="trace">Open the full trace</button></div>'+
       (hist?'<div class="sep" style="margin:14px 0 8px"></div><div class="hint" style="font-weight:600">History</div>'+hist:''),
@@ -8166,6 +8276,7 @@ async function cngTagPanel(code){
       $$('[data-act]',mv).forEach(b=>b.onclick=()=>{const a=b.dataset.act;
         if(a==='issue') cngIssueDialog(t,cl); else if(a==='allot') cngAllotDialog(t,cl); else if(a==='consume') cngConsumeDialog(t,cl);
         else if(a==='return') cngReturnDialog(t,cl); else if(a==='replace') cngReplaceDialog(t,cl);
+        else if(a==='allotyes'||a==='allotno'){ cl(); setTimeout(()=>allotDecide([t.id],a==='allotyes',()=>{ if(ROUTE.name==='garuda'||ROUTE.name==='allotok') render(); }),0); }
         else if(a==='trace'){ cl(); garudaTraceQ=t.id; garTraceRun(t.id); setTimeout(()=>{ garudaTab='trace'; if(ROUTE.name!=='garuda') go({name:'garuda'}); else render(); },0); } }); }});
 }
 
