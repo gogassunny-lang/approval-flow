@@ -80,7 +80,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v171';
+const APP_VER='v170';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -155,12 +155,11 @@ function hideSplash(){ const v=document.getElementById('splash'); if(!v) return;
 /* Fetch every row of a table in 1000-row pages, so tables that can grow past the
    API's default row cap (the flow sub-tables) load in full rather than silently
    truncating. Page size sits at the cap, so it works whatever the project limit is. */
-async function pageAll(table,orderCol,ascending,tie){
+async function pageAll(table,orderCol,ascending){
   const size=1000; let from=0; const out=[];
   for(;;){
     let qb=SB.from(table).select('*');
     if(orderCol) qb=qb.order(orderCol,{ascending:ascending!==false});
-    if(tie!==false&&(tie||'id')!==orderCol) qb=qb.order(tie||'id',{ascending:true});   // v171: rows with the same date / position keep one fixed order from page to page
     const {data,error}=await qb.range(from,from+size-1);
     if(error) throw error;
     if(data&&data.length) out.push(...data);
@@ -199,7 +198,7 @@ async function load(parts,flowIds,legacyIds){
     if(!scopeFlowIds.length) DB.flows=[]; }
   const jobs=[];
   if(P.has('legacy')) jobs.push(loadLegacy(legacyIds));
-  if(scopeFlowIds&&scopeFlowIds.length) jobs.push(loadFlowsDesk(scopeFlowIds.slice(0,200)));   // v171: read in small groups (a long id list in one request is refused by the server)
+  if(scopeFlowIds&&scopeFlowIds.length) jobs.push(loadFlowsSome(scopeFlowIds.slice(0,200)).then(()=>{ DB.flows=DB.flows.filter(f=>scopeFlowIds.indexOf(f.id)>-1); }));
   if(P.has('flows'))  jobs.push((Array.isArray(flowIds)&&flowIds.length&&flowIds.length<=8&&DB.flows.length)?loadFlowsSome(flowIds):(flowIds==='changed'&&DB.flows.length?loadFlowsChanged():loadFlows()));
   if(P.has('gate'))   jobs.push(loadGate());
   if(P.has('notif'))  jobs.push(loadNotifs());
@@ -269,15 +268,9 @@ async function loadLegacy(ids){
   // v132: a live change on one request re-fetches only that request (ids); a full load otherwise
   const scoped=Array.isArray(ids)&&ids.length>0&&ids.length<=8&&DB.requests.length>0;
   const q=(t,col,asc)=>{ let b=SB.from(t).select('*'); if(scoped) b=b.in('request_id',ids); return b.order(col,{ascending:asc!==false}); };
-  // v171: the API returns at most 1,000 rows per request. A full load used to stop there, so a person who can see many files got
-  // chains with steps missing — and a file that had just reached them was not on "Waiting on me" until they opened it. Now every page is read.
-  const all=(t,col,asc)=>pageAll(t,col,asc).then(d=>({data:d}),e=>({error:e}));
-  const r=await Promise.all(scoped?[
-    SB.from('requests').select('*').in('id',ids).order('created_at',{ascending:false}),
+  const r=await Promise.all([
+    (scoped?SB.from('requests').select('*').in('id',ids):SB.from('requests').select('*')).order('created_at',{ascending:false}),
     q('steps','position'), q('tasks','assigned_at'), q('files','created_at'), q('notes','created_at'),
-    Promise.resolve({data:[]})
-  ]:[
-    all('requests','created_at',false), all('steps','position',true), all('tasks','assigned_at',true), all('files','created_at',true), all('notes','created_at',true),
     gateScopeOnly()?Promise.resolve({data:[]}):SB.from('audit').select('*').order('created_at',{ascending:false}).limit(500)   // v132: gate-only never shows the trail
   ]);
   const bad=r.find(x=>x.error); if(bad) throw bad.error;
@@ -353,7 +346,7 @@ async function loadFlows(){
   const [freq,fsteps,factors,ffiles,faudit]=await Promise.all([
     pageAll('flow_requests','created_at',false),
     pageAll('flow_steps','pos',true),
-    pageAll('flow_step_actors','step_id',true,'user_id'),
+    pageAll('flow_step_actors','step_id',true),
     pageAll('flow_files','created_at',true),
     pageAll('flow_audit','created_at',false)
   ]);
@@ -1593,9 +1586,7 @@ function subscribe(){
       else reloadSoon(['notif']);
       if(/^#tasks?(\/|$)/.test(x.route||'')) reloadSoon(['wtasks']);
       if(/^#meetings?(\/|$)/.test(x.route||'')) reloadSoon(['meet']);
-      if(/^#flowdetail\//.test(x.route||'')&&gateScopeOnly()) reloadSoon(['flows']);
-      else { const fm=(x.route||'').match(/^#flowdetail\/([\w-]+)/), lm=(x.route||'').match(/^#detail\/([\w-]+)/);   // v171
-        if(fm){ pendingFlowIds.add(fm[1]); reloadSoon(['flows'],true); } else if(lm){ pendingLegacyIds.add(lm[1]); reloadSoon(['legacy'],false,true); } }   // v153: these accounts do not listen to flow changes; a notification about a flow fetches their flows    // 119: minutes were shared with me      // 116: a task moved — refresh the task lists only
+      if(/^#flowdetail\//.test(x.route||'')&&gateScopeOnly()) reloadSoon(['flows']);   // v153: these accounts do not listen to flow changes; a notification about a flow fetches their flows    // 119: minutes were shared with me      // 116: a task moved — refresh the task lists only
       if(document.visibilityState!=='visible'&&'Notification' in window&&Notification.permission==='granted'){
         try{ const nn=new Notification(x.title||'SETU',{body:(x.body||'').split('\n')[0],icon:'icon-192.png',tag:'setu-'+x.id});
           nn.onclick=()=>{window.focus(); gotoNotif(x); nn.close()} }catch(e){}
