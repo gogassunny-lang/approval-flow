@@ -61,7 +61,8 @@ function modal({title,body,footer,cls,onOpen,sticky}){
     '<div class="c">'+body+'</div>'+(footer?'<div class="f">'+footer+'</div>':'')+'</div>';
   $('#modal-root').appendChild(v);
   const mid=uid(); let armed=false;
-  const onPop=()=>{ v.remove(); window.removeEventListener('popstate',onPop) };
+  // v175: a box opened on top of this one has just closed (or Back was pressed on it) — history is back ON this box's own entry, so this box stays
+  const onPop=()=>{ if(history.state&&history.state.mid===mid) return; v.remove(); window.removeEventListener('popstate',onPop) };
   const close=()=>{ v.remove(); window.removeEventListener('popstate',onPop);
     if(armed&&history.state&&history.state.mid===mid){ skipPop=true; history.back() } };
   // A sticky dialog cannot be dismissed — no outside-tap, no Escape, no back button, no history
@@ -80,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v174';
+const APP_VER='v175';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3682,12 +3683,14 @@ function viewWTasks(){
   else if(wtTab==='others') body='<p class="hint" style="margin:0 0 8px">Open tasks where you were mentioned, and of the people below you'+(ME.admin||ME.owner?' and, as an admin, everyone':'')+'. You can read and comment.</p><div class="card">'+others.slice(0,150).map(wtRow).join('')+'</div>';
   else if(wtTab==='all') body=viewWtAll();
   else body='<div class="card">'+(closed.length?closed.slice(0,100).map(wtRow).join(''):empty('Nothing closed yet','Accepted and cancelled tasks of the last 45 days are listed here, with the rating.'))+'</div>';
-  return '<div id="wt-root"><div class="row" style="gap:10px;margin-bottom:12px;flex-wrap:wrap"><button class="btn primary" id="wt-new">＋ New task</button></div>'+
+  return '<div id="wt-root"><div class="row" style="gap:10px;margin-bottom:12px;flex-wrap:wrap"><button class="btn primary" id="wt-new">＋ New task</button>'+(DB.wtGroups!==false?'<button class="btn" id="wt-groups">👥 Groups'+(Array.isArray(DB.wtGroups)&&DB.wtGroups.length?' ('+DB.wtGroups.length+')':'')+'</button>':'')+'</div>'+
     '<div class="seg" style="margin-bottom:12px;flex-wrap:wrap">'+tab('todo','To do',todo.length+leg)+tab('given','Given by me',given.length)+tab('rate','Needs me',needs.length)+tab('done','Done',0)+(inloop.length?tab('loop','In loop',inloop.length):'')+(others.length?tab('others','Team',others.length):'')+(ME.owner&&DB.ownReady?tab('all','All tasks',0):'')+'</div>'+body+'</div>';
 }
 function wireTasks(v){
   if(!$('#wt-root',v)) return;
   $('#wt-new',v).onclick=()=>wtNewDialog();
+  if($('#wt-groups',v)) $('#wt-groups',v).onclick=()=>wtGroupsDialog();
+  if(DB.wtGroups===undefined) loadWtGroups().then(()=>{ if(ROUTE.name==='tasks'&&!$('.veil')&&!typingInView()) render(); });
   $$('[data-wttab]',v).forEach(b=>b.onclick=()=>{ wtTab=b.dataset.wttab; if(wtTab==='all'){ DB.wtAll=null; wtDelSel.clear(); } render(); });
   wireWtAll(v);
   wireWtRows(v);
@@ -3733,6 +3736,50 @@ function voiceToggle(el,btn){ if(!askSpeech()||!el) return;
 function voiceWire(root){ $$('[data-vmic]',root).forEach(b=>b.onclick=()=>voiceToggle(root.querySelector('#'+b.dataset.vmic),b));
   const lang=$('.vmic-lang',root); if(lang) lang.onchange=()=>{ try{ localStorage.setItem('setu-ask-lang',lang.value); }catch(_){} if(VOICE.want){ const el=VOICE.el,btn=VOICE.btn; voiceToggle(el,btn); setTimeout(()=>voiceToggle(el,btn),350); } }; }
 document.addEventListener('visibilitychange',()=>{ if(document.hidden&&VOICE.want) voiceStop(); });
+/* v175 (145): my groups — a name and a list of people, saved by a person for themselves. One tap in New task fills the people in.
+   DB.wtGroups: undefined = not read yet, false = 145 not run (the feature stays hidden), else the list. */
+async function loadWtGroups(){ try{ const r=await SB.from('task_groups').select('id,name,people').eq('user_id',ME.id).order('name'); DB.wtGroups=r.error?false:(r.data||[]).map(g=>({id:g.id,name:g.name,people:Array.isArray(g.people)?g.people:[]})); }catch(_){ DB.wtGroups=false; } }
+const wtGroupsBtn=()=>{ const b=document.getElementById('wt-groups'); if(b) b.textContent='👥 Groups'+(Array.isArray(DB.wtGroups)&&DB.wtGroups.length?' ('+DB.wtGroups.length+')':''); };
+const wtGroupLive=g=>g.people.filter(id=>{ const u=DB.users.find(x=>x.id===id); return u&&u.active&&id!==ME.id; });
+const wtGroupWho=g=>{ const live=wtGroupLive(g), gone=g.people.length-live.length; return live.map(id=>esc(user(id).name)+(user(id).dept?' <span class="hint">· '+esc(user(id).dept)+'</span>':'')).join(', ')+(gone?' <span class="tag t-hold" style="font-size:10.5px">'+gone+' no longer active</span>':''); };
+function wtGroupsDialog(){
+  modal({title:'My groups',
+    body:'<p class="hint" style="margin-top:0">Save the people you often give tasks to as a group. In New task, one tap on the group fills them in, and you can still add or remove someone before creating the task. Your groups are your own; others do not see them.</p><div id="tg-list"></div>',
+    footer:'<button class="btn" data-x>Close</button><button class="btn primary" id="tg-new">＋ New group</button>',
+    onOpen:(m,close)=>{
+      const paint=()=>{ const L=Array.isArray(DB.wtGroups)?DB.wtGroups:null;
+        $('#tg-list',m).innerHTML=L==null?'<p class="hint">Loading…</p>':L.length?L.map(g=>'<div class="filerow" style="flex-wrap:wrap;align-items:flex-start"><div style="min-width:160px;flex:1"><b>'+esc(g.name)+'</b> <span class="hint">'+wtGroupLive(g).length+' '+(wtGroupLive(g).length===1?'person':'people')+'</span><div style="font-size:13px;margin-top:2px">'+wtGroupWho(g)+'</div></div>'+
+            '<div class="row" style="gap:6px;flex:none"><button type="button" class="btn sm primary" data-tguse="'+esc(g.id)+'">Give a task</button><button type="button" class="btn sm" data-tged="'+esc(g.id)+'">Edit</button><button type="button" class="btn sm ghost" data-tgdel="'+esc(g.id)+'" style="color:var(--stop)">Delete</button></div></div>').join('')
+          :'<div class="empty" style="padding:16px"><p class="hint" style="margin:0">No groups yet. Press “New group”, name it and add the people.</p></div>';
+        const find=id=>(DB.wtGroups||[]).find(x=>x.id===id);
+        $$('[data-tguse]',m).forEach(b=>b.onclick=()=>{ const g=find(b.dataset.tguse); if(!g) return; const live=wtGroupLive(g); if(!live.length) return toast('Nobody in this group is active any more. Edit the group first.','bad'); closeThen(close,()=>wtNewDialog({kind:live.length>1?'shared':'single',people:live})); });
+        $$('[data-tged]',m).forEach(b=>b.onclick=()=>wtGroupEdit(find(b.dataset.tged),paint));
+        $$('[data-tgdel]',m).forEach(b=>b.onclick=async()=>{ const g=find(b.dataset.tgdel); if(!g) return; if(b.dataset.sure!=='1'){ b.dataset.sure='1'; b.textContent='Tap again to delete'; setTimeout(()=>{ if(document.body.contains(b)){ b.dataset.sure=''; b.textContent='Delete'; } },4000); return; }
+          b.disabled=true; try{ await rpc('task_group_delete',{p_id:g.id}); await loadWtGroups(); toast('Group “'+g.name+'” deleted.','ok'); paint(); wtGroupsBtn(); }catch(e){ b.disabled=false; fail(e); } }); };
+      paint(); if(!Array.isArray(DB.wtGroups)) loadWtGroups().then(paint);
+      $('#tg-new',m).onclick=()=>wtGroupEdit(null,paint);
+    }});
+}
+/* make or change one group. start = people to begin with (from New task → "Save these people as a group") */
+function wtGroupEdit(g,done,start){
+  const d={name:g?g.name:'',people:g?wtGroupLive(g).slice():(start||[]).slice()};
+  modal({title:g?'Edit group':'New group',
+    body:'<label for="tge-name">Group name</label><input id="tge-name" type="text" maxlength="40" placeholder="For example: Stores and Accounts" autocomplete="off" value="'+esc(d.name)+'">'+
+      '<div id="tge-people" style="margin-top:12px"></div><div id="tge-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
+    footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="tge-go">Save group</button>',
+    onOpen:(m,close)=>{
+      const paint=()=>{ const pm=$('#tge-people',m);
+        pm.innerHTML='<label>People in this group</label>'+(d.people.length?d.people.map((id,i)=>'<div class="filerow"><div style="min-width:0;flex:1"><b>'+esc(user(id).name)+'</b><div class="hint">'+esc([user(id).role,user(id).dept].filter(Boolean).join(' · '))+'</div></div><button type="button" class="btn sm ghost" data-tgrm="'+i+'">Remove</button></div>').join(''):'<p class="hint" style="margin:0 0 6px">Nobody yet. Search below to add people.</p>')+'<div id="tge-pick" style="margin-top:6px"></div>';
+        $$('[data-tgrm]',pm).forEach(b=>b.onclick=()=>{ d.people.splice(+b.dataset.tgrm,1); paint(); });
+        personPicker($('#tge-pick',pm),{placeholder:'Search a name, employee ID or department',exclude:()=>[ME.id].concat(d.people),onPick:id=>{ d.people.push(id); paint(); }}); };
+      paint(); if(!g) setTimeout(()=>{ try{ $('#tge-name',m).focus(); }catch(_){} },60);
+      $('#tge-go',m).onclick=async()=>{ const err=$('#tge-err',m), btn=$('#tge-go',m), nm=$('#tge-name',m).value.trim(); err.textContent='';
+        if(nm.length<2) return err.textContent='Give the group a name.'; if(!d.people.length) return err.textContent='Add at least one person.';
+        btn.disabled=true;
+        try{ await rpc('task_group_save',{p_name:nm,p_people:d.people,p_id:g?g.id:null}); await loadWtGroups(); close(); toast('Group “'+nm+'” saved.','ok'); if(done) done(); wtGroupsBtn(); }
+        catch(e){ btn.disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
+    }});
+}
 function wtNewDialog(pre){
   const d={kind:(pre&&pre.kind)||'single',owner:null,loop:[],people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:'',time:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||'',time:''}),files:[]};
   const KINDS=[['personal','For me'],['single','One person'],['shared','Shared'],['split','Split']];
@@ -3748,7 +3795,7 @@ function wtNewDialog(pre){
       '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="nt-due" id="nt-duel">Due date</label><input id="nt-due" type="date" min="'+esc(DAY())+'"></div><div><label for="nt-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="nt-time" type="time"></div></div>'+
       '<div class="hint" style="margin-top:4px">With a time, the task is due at that time. Without one, by the end of that day.</div>'+
       '<div style="margin-top:10px"><label for="nt-pri">Priority</label><select id="nt-pri"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></div>'+
-      '<div id="nt-people" style="margin-top:12px"></div><div id="nt-loop" style="margin-top:12px"></div><div id="nt-owner" style="margin-top:12px"></div><div id="nt-files" style="margin-top:12px"></div><div id="nt-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
+      '<div id="nt-groups" style="margin-top:12px"></div><div id="nt-people" style="margin-top:12px"></div><div id="nt-loop" style="margin-top:12px"></div><div id="nt-owner" style="margin-top:12px"></div><div id="nt-files" style="margin-top:12px"></div><div id="nt-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
     footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="nt-go">Create task</button>',
     onOpen:(m,close)=>{
       voiceWire(m);
@@ -3758,8 +3805,18 @@ function wtNewDialog(pre){
         $('#nt-kind',m).innerHTML=KINDS.map(k=>'<button type="button" data-k="'+k[0]+'" class="'+(d.kind===k[0]?'on':'')+'">'+k[1]+'</button>').join('');
         $$('#nt-kind button',m).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.kind=b.dataset.k; if(d.kind==='single'&&d.people.length>1) d.people=d.people.slice(0,1); paint(); });
         $('#nt-help',m).textContent=HELP[d.kind]; $('#nt-duel',m).textContent=d.kind==='personal'?'Due date (optional)':'Due date';
-        const pm=$('#nt-people',m), om=$('#nt-owner',m), lm=$('#nt-loop',m);
-        if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; lm.innerHTML=''; d.owner=null; d.loop=[]; $('#nt-go',m).textContent='Create task'; return; }
+        const pm=$('#nt-people',m), om=$('#nt-owner',m), lm=$('#nt-loop',m), gm=$('#nt-groups',m);
+        if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; lm.innerHTML=''; gm.innerHTML=''; d.owner=null; d.loop=[]; $('#nt-go',m).textContent='Create task'; return; }
+        // v175 (145): my groups — one tap puts the group's people in; they can still be changed below
+        const GL=Array.isArray(DB.wtGroups)?DB.wtGroups:[];
+        gm.innerHTML=GL.length?'<label>My groups <span class="hint" style="font-weight:400">tap one to fill in its people</span></label><div style="display:flex;gap:6px;flex-wrap:wrap">'+GL.map(g=>'<button type="button" class="btn sm" data-ntg="'+esc(g.id)+'">👥 '+esc(g.name)+' <span class="hint" style="margin:0">'+wtGroupLive(g).length+'</span></button>').join('')+'</div>':'';
+        $$('[data-ntg]',gm).forEach(b=>b.onclick=()=>{ const g=GL.find(x=>x.id===b.dataset.ntg); if(!g) return; keep();
+          const live=wtGroupLive(g).filter(id=>id!==d.owner&&d.loop.indexOf(id)<0), gone=g.people.length-wtGroupLive(g).length;
+          if(!live.length) return toast('Nobody in this group can be added here. Edit the group under Tasks → Groups.','bad');
+          const old={}; d.people.forEach(x=>{ old[x.id]=x; });
+          d.people=live.map(id=>old[id]||{id,part:'',due:'',time:''});
+          if(d.kind==='single'&&d.people.length>1) d.kind='shared';
+          paint(); toast('“'+g.name+'” added: '+live.length+' '+(live.length===1?'person':'people')+(gone?' ('+gone+' no longer active, left out)':'')+'. You can still add or remove.','ok'); });
         // v156: the task can be created in someone else's name; that person approves it first, then accepts and rates
         om.innerHTML='<label>In whose name? (optional)</label>'+(d.owner?'<div class="filerow"><div style="min-width:0;flex:1"><b>'+esc(user(d.owner).name)+'</b><div class="hint">Task owner. Gets one request to approve; the task is given only after that. Accepts and rates the work.</div></div><button type="button" class="btn sm ghost" id="nt-orm">Remove</button></div>'
           :'<p class="hint" style="margin:0 0 6px">Leave empty when the task is from you. Choose a person when someone told you to give this task for them.</p><div id="nt-opick"></div>');
@@ -3768,10 +3825,12 @@ function wtNewDialog(pre){
         $('#nt-go',m).textContent=d.owner?'Send for approval':'Create task';
         const full=d.kind==='single'&&d.people.length>=1;
         pm.innerHTML='<label>'+(d.kind==='single'?'Who does it':d.kind==='shared'?'Who does it (two or more)':'Parts — who does what')+'</label>'+
-          d.people.map((x,i)=>'<div class="filerow" style="flex-wrap:wrap"><div style="min-width:140px;flex:1"><b>'+esc(user(x.id).name)+'</b><div class="hint">'+esc(user(x.id).role||'')+'</div></div>'+
+          d.people.map((x,i)=>'<div class="filerow" style="flex-wrap:wrap"><div style="min-width:140px;flex:1"><b>'+esc(user(x.id).name)+'</b><div class="hint">'+esc([user(x.id).role,user(x.id).dept].filter(Boolean).join(' · '))+'</div></div>'+
             (d.kind==='split'?'<input class="nt-part" data-i="'+i+'" type="text" maxlength="300" placeholder="Their part of the work" value="'+esc(x.part)+'" style="flex:2;min-width:160px"><input class="nt-pdue" data-i="'+i+'" type="date" min="'+esc(DAY())+'" value="'+esc(x.due)+'" title="Own due date (optional)" style="width:150px"><input class="nt-ptime" data-i="'+i+'" type="time" value="'+esc(x.time||'')+'" title="Own due time (optional, goes with the own date)" style="width:118px">':'')+
             '<button type="button" class="btn sm ghost" data-prm="'+i+'">Remove</button></div>').join('')+
-          (full?'':'<div id="nt-pick" style="margin-top:6px"></div>');
+          (full?'':'<div id="nt-pick" style="margin-top:6px"></div>')+
+          (DB.wtGroups!==false&&d.people.length?'<button type="button" class="btn sm ghost" id="nt-gsave" style="margin-top:6px;padding-left:0">＋ Save these people as a group</button>':'');
+        if($('#nt-gsave',pm)) $('#nt-gsave',pm).onclick=()=>{ keep(); wtGroupEdit(null,()=>{ if(document.body.contains(m)) paint(); },d.people.map(x=>x.id)); };
         $$('[data-prm]',pm).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.people.splice(+b.dataset.prm,1); paint(); });
         if(!full) personPicker($('#nt-pick',pm),{placeholder:'Search a name or employee ID',exclude:()=>[ME.id].concat(d.owner?[d.owner]:[]).concat(d.people.map(x=>x.id)).concat(d.loop),onPick:id=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.people.push({id,part:'',due:'',time:''}); paint(); }});
         // v165 (137): people kept in loop — told about the task, can read and comment, nothing else
@@ -3780,7 +3839,7 @@ function wtNewDialog(pre){
         $$('[data-lrm]',lm).forEach(b=>b.onclick=()=>{ keep(); d.loop.splice(+b.dataset.lrm,1); paint(); });
         personPicker($('#nt-lpick',lm),{placeholder:'Search a person to keep in loop',exclude:()=>[ME.id].concat(d.owner?[d.owner]:[]).concat(d.people.map(x=>x.id)).concat(d.loop),onPick:id=>{ keep(); d.loop.push(id); paint(); }});
       };
-      paint();
+      paint(); if(!Array.isArray(DB.wtGroups)&&DB.wtGroups!==false) loadWtGroups().then(()=>{ if(document.body.contains(m)&&Array.isArray(DB.wtGroups)&&DB.wtGroups.length){ keep(); paint(); } });
       if(pre){ if(pre.title) $('#nt-title',m).value=pre.title; if(pre.details) $('#nt-det',m).value=pre.details; if(pre.due_on) $('#nt-due',m).value=pre.due_on; if(pre.priority) $('#nt-pri',m).value=pre.priority; }
       $('#nt-go',m).onclick=async()=>{ voiceStop(); const err=$('#nt-err',m); err.textContent='';
         $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; });
