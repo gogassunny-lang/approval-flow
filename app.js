@@ -80,7 +80,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v171';
+const APP_VER='v172';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -98,7 +98,15 @@ function safeHTML(html){
     if(el.tagName==='A'){ el.setAttribute('target','_blank'); el.setAttribute('rel','noopener noreferrer'); } });
   return t.innerHTML;
 }
-async function rpc(fn,args,readOnly){const {data,error}=await SB.rpc(fn,args||{}); if(error) throw error; if(!readOnly&&Date.now()-DRAFT.clickAt<45000) DRAFT.drop=true; return data}   // readOnly: a background read must not wipe what is being typed
+/* v172: the server refuses a PIN / a signature while the person is still on a first or temporary password. The app may not know
+   (the password was reset while they were signed in, or the box was closed) — so open "Choose your own password" right there. */
+function mustChangeNow(){ if(!ME||mustChangeNow._open) return; mustChangeNow._open=true; ME.mustChange=true;
+  // opens on top of whatever box is showing (closing that box first can race the phone's Back history); the box underneath is still there afterwards
+  setTimeout(()=>newPasswordDialog({title:'Choose your own password',intro:'You are still on a temporary password from your administrator. Choose your own to continue. After that you can set your PIN.',
+    onDone:async()=>{ mustChangeNow._open=false; try{ await rpc('password_changed') }catch(e){} ME.mustChange=false; const pe=document.getElementById('pe'); if(pe) pe.textContent='Password saved. Now press Save PIN.'; else if(!pinOK(ME)&&!document.querySelector('.veil')) pinDialog(); }}),1200); }
+async function rpc(fn,args,readOnly){const {data,error}=await SB.rpc(fn,args||{});
+  if(error&&/Choose your own password first/i.test(error.message||'')){ mustChangeNow(); throw new Error('You are still on a temporary password. Choose your own password first — the box for that is opening now.'); }
+  if(error) throw error; if(!readOnly&&Date.now()-DRAFT.clickAt<45000) DRAFT.drop=true; return data}   // readOnly: a background read must not wipe what is being typed
 /* v152 (A1): what a person has typed on a page survives a redraw. Just before the page is redrawn the filled boxes
    (and error lines) are noted; right after, they are put back into the same boxes. After a button press that
    reached the server (a reply sent, a step signed) the next redraw starts clean instead. */
