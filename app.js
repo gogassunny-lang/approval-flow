@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v176';
+const APP_VER='v177';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2075,6 +2075,25 @@ function chainCard(){
   '<div class="finder" style="margin-top:14px"><label for="n-find">Add an approver</label><input id="n-find" type="text" placeholder="Name, email, designation or department" autocomplete="off"><div id="n-res"></div></div>'+
   '<div id="n-chain"></div><div id="n-tplsave" class="hide" style="margin-top:12px"><button class="btn sm" id="n-save-tpl">Save this chain as a hierarchy</button></div></div>';
 }
+/* v177 (146): HO "direct work order" vendors. For the people the rule applies to (Priti Jagdale, Vaishali Supsande) an HO work order
+   takes a vendor from the list only, and an HO indent cannot be raised for a listed vendor. DB.hoRule = {applies, who, vendors} or false (146 not run). */
+let hoRuleBusy=false;
+function loadHoRule(force){ if(hoRuleBusy||(DB.hoRule!==undefined&&!force)) return Promise.resolve(); hoRuleBusy=true;
+  return rpc('ho_vendor_rule',{},true).then(r=>{ DB.hoRule={applies:!!(r&&r.applies),who:(r&&r.who)||'',vendors:(r&&Array.isArray(r.vendors))?r.vendors:[]}; },()=>{ DB.hoRule=false; })
+    .then(()=>{ hoRuleBusy=false; if((ROUTE.name==='new'||ROUTE.name==='people')&&!$('.veil')&&!typingInView()) render(); }); }
+const hoRuleOn=()=>!!(DB.hoRule&&DB.hoRule.applies);
+const hoVendorNorm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const hoVendorMatch=txt=>{ const t=hoVendorNorm(txt); if(!t||!DB.hoRule) return null; return DB.hoRule.vendors.find(v=>hoVendorNorm(v.name)===t||v.code.toLowerCase()===t)||null; };
+function hoVendorBox(){ const f=draft.f, L=(DB.hoRule&&DB.hoRule.vendors)||[];
+  if(formTab!=='indent') return '<div class="sep" style="margin:12px 0"></div><label for="ho-vendor">Vendor <span style="color:var(--stop)">*</span> <span class="hint" style="font-weight:400">direct work order list</span></label>'+
+    '<select id="ho-vendor"><option value="">Choose the vendor…</option>'+L.map(v=>'<option value="'+esc(v.code)+'" '+(f.vendor_code===v.code?'selected':'')+'>'+esc(v.name)+' · '+esc(v.code)+'</option>').join('')+'</select>'+
+    '<div class="hint" style="margin-top:6px">A work order can be raised only for the vendors on this list. For any other vendor, raise an indent first.</div>';
+  const m=hoVendorMatch(f.vendor_other);
+  return '<div class="sep" style="margin:12px 0"></div><label for="ho-vother">Vendor <span style="color:var(--stop)">*</span></label>'+
+    '<input id="ho-vother" type="text" maxlength="120" list="ho-vendor-dl" autocomplete="off" placeholder="Type the vendor’s name" value="'+esc(f.vendor_other||'')+'"><datalist id="ho-vendor-dl">'+L.map(v=>'<option value="'+esc(v.name)+'">'+esc(v.code)+'</option>').join('')+'</datalist>'+
+    '<div id="ho-vnote" style="margin-top:6px">'+hoVendorNote(m)+'</div>'; }
+const hoVendorNote=m=>m?'<div class="banner hold" style="margin:0"><div><b>'+esc(m.name)+' ('+esc(m.code)+') is on the direct work order list.</b><div class="hint" style="color:var(--hold)">No indent is made for this vendor. Open the Work order tab and raise a work order.</div></div></div>'
+  :'<div class="hint">An indent cannot be raised for a vendor on the direct work order list. Names from that list show as you type.</div>';
 /* the right column: the approver chain for a normal request, or — for an ALDS
    PO/WO flow — a note explaining the fixed hierarchy (no chain to build). */
 function rightCol(){
@@ -2084,10 +2103,12 @@ function rightCol(){
     const R=hoRaisers[k];
     if(!R){ hoRaisers[k]=[]; rpc('ho_raisers',{p_kind:k}).then(x=>{ hoRaisers[k]=x||[]; if(ROUTE.name==='new') render(); }).catch(()=>{}); }
     const can=ME.owner||(R||[]).indexOf(ME.id)>-1;
+    if(DB.hoRule===undefined) loadHoRule();
     return '<div class="card pad"><h3>HO fixed flow · '+esc(k)+'</h3>'+
       '<p class="hint" style="margin-top:5px">'+(formTab==='indent'?'Indent':'Work order')+' check → '+(formTab==='indent'?'PO':'WO')+' (purchase → Jatin Vora → Nishant Bhandari) → Payment Advice (→ Nishant Bhandari / Prachi Khara) → Payment Desk. You do not pick approvers here.</p>'+
       (R&&R.length?'<div class="hint" style="margin-top:8px">Who can raise '+esc(k)+': <b>'+R.map(id=>esc(user(id).name)).join(', ')+'</b></div>':'')+
-      (R&&R.length&&!can?'<div class="banner hold" style="margin-top:10px"><div><b>You are not one of the raisers for this kind.</b><div class="hint" style="color:var(--hold)">Pick another kind, or ask one of the people above to raise it.</div></div></div>':'')+'</div>';
+      (R&&R.length&&!can?'<div class="banner hold" style="margin-top:10px"><div><b>You are not one of the raisers for this kind.</b><div class="hint" style="color:var(--hold)">Pick another kind, or ask one of the people above to raise it.</div></div></div>':'')+
+      (hoRuleOn()&&can?hoVendorBox():'')+'</div>';
   }
   if(isFlowDraft()){
     if(draft.f.department==='CNG'){
@@ -2211,6 +2232,8 @@ function wireNew(v){
       : 'Loaded your ALDS hierarchy — edit if this one differs.', missing.length?'':'ok');
   };
   // Department → Division cascade
+  const hv=$('#ho-vendor',v); if(hv) hv.onchange=()=>{ f.vendor_code=hv.value; const x=(DB.hoRule.vendors||[]).find(z=>z.code===hv.value); f.vendor_listed=x?x.name:''; };
+  const ho=$('#ho-vother',v); if(ho) ho.oninput=()=>{ f.vendor_other=ho.value; const n=$('#ho-vnote',v); if(n) n.innerHTML=hoVendorNote(hoVendorMatch(ho.value)); };
   const odept=$('#o-dept',body), odiv=$('#o-div',body);
   // re-render on change so the right column switches between the chain builder and the
   // fixed-flow note the moment an ALDS flow division is chosen (or cleared).
@@ -2289,6 +2312,12 @@ async function flowRaiseSubmit(note){
   if(t==='indent'){ if(!f.indentNo) return note.textContent='Indent number is needed.'; }
   else { if(!f.orderNo) return note.textContent='Work order number is needed.'; }
   if(!draft.files.length) return note.textContent='Attach the ERP document before sending.';
+  if(ho&&hoRuleOn()){      // 146: the server checks this too
+    if(t==='indent'){ const m=hoVendorMatch(f.vendor_other); delete f.vendor_code; delete f.vendor_listed;
+      if(m) return note.textContent=m.name+' ('+m.code+') is on the direct work order list. Raise a work order for this vendor; no indent is made for it.';
+      if(String(f.vendor_other||'').trim().length<2) return note.textContent='Enter the vendor for this indent.'; }
+    else { delete f.vendor_other; if(!(DB.hoRule.vendors||[]).some(x=>x.code===f.vendor_code)) return note.textContent='Choose the vendor from the direct work order list.'; }
+  }
   note.textContent='';
   const files=filesPayload(draft.files).concat(filesPayload(draft.support));
   const run=async()=>{
@@ -4781,6 +4810,12 @@ function viewPeople(){
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Bulk set “Reports to”</h3><p class="hint" style="margin-top:5px">Upload a sheet with two columns — the <b>person</b> and their <b>manager</b> — each by employee code or name. Headers like “Employee”/“Name” and “Manager”/“Reports to” are detected automatically. This is what makes hierarchy-ordered tagging and teams work.</p><div id="p-mgrupload" style="margin-top:12px"></div><div id="p-mgrres" style="margin-top:10px"></div></div>':'')+
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Data departments (ALDS / CNG…)</h3><p class="hint" style="margin-top:5px">These decide what data each person sees. A person only sees their own department’s indents and PO/WO flows (gate pass stays open to everyone). Set a person’s department in their <b>Edit</b>, or in bulk below. ALDS is the default.</p><div class="row" style="flex-wrap:wrap;gap:7px;margin-top:12px">'+WALL_DEPTS().map(d=>'<span class="tag '+(d==='ALDS'?'t-wait':'t-hold')+'">'+esc(d)+'</span>').join('')+'</div><div class="row" style="gap:8px;margin-top:14px"><input id="un-new" type="text" placeholder="New department name" style="max-width:280px"><button class="btn sm" id="un-add">Create department</button></div></div>':'')+
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Bulk set department</h3><p class="hint" style="margin-top:5px">Move many people into a department at once. Paste their <b>emails</b> or <b>employee IDs</b> (or names), one per line — email or ID is safest when names repeat. Pick the department and apply.</p><div class="row" style="gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap"><label style="margin:0;font-weight:600">Department</label><select id="bd-dept" style="max-width:220px">'+WALL_DEPTS().map(d=>'<option '+(d==='CNG'?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><button class="btn primary sm" id="bd-go">Set department</button></div><textarea id="bd-list" rows="5" placeholder="one email / employee ID / name per line" style="margin-top:10px;width:100%"></textarea><div id="bd-res" style="margin-top:8px"></div></div>':'')+
+   (ME.owner&&DB.hoRule!==false?'<div class="card pad" id="hov-card" style="margin-top:16px"><h3>HO direct work order vendors</h3>'+
+     '<p class="hint" style="margin-top:5px">For <b>'+esc((DB.hoRule&&DB.hoRule.who)||'Priti Jagdale and Vaishali Supsande')+'</b> in HO flows: a work order can be raised only for these vendors, and no indent can be raised for them. Other raisers are not affected.</p>'+
+     (DB.hoRule?'<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px"><div><label for="hov-code" style="font-size:12px">ERP code</label><input id="hov-code" type="text" maxlength="12" placeholder="E0748" style="width:130px;text-transform:uppercase" autocomplete="off"></div><div style="flex:1;min-width:200px"><label for="hov-name" style="font-size:12px">Vendor name</label><input id="hov-name" type="text" maxlength="120" autocomplete="off"></div><button class="btn primary" id="hov-add">Add vendor</button></div><div id="hov-err" class="hint" style="color:var(--stop);margin-top:6px"></div>'+
+       '<div style="max-height:340px;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:10px"><table class="cards" style="margin:0"><thead><tr><th>Vendor</th><th>ERP code</th><th></th></tr></thead><tbody>'+
+       DB.hoRule.vendors.map(x=>'<tr><td><b>'+esc(x.name)+'</b></td><td class="num">'+esc(x.code)+'</td><td style="text-align:right"><button class="btn sm ghost" data-hovrm="'+esc(x.code)+'" style="color:var(--stop)">Remove</button></td></tr>').join('')+'</tbody></table></div><div class="hint" style="margin-top:6px">'+DB.hoRule.vendors.length+' vendors. Adding a code that is already there changes its name.</div>'
+       :'<p class="hint">Loading…</p>')+'</div>':'')+
    '<div class="grid g2" style="margin-top:16px;align-items:start"><div class="card pad"><h3>Station master</h3><p class="hint" style="margin-top:5px">'+STATIONS.length+' stations loaded.'+(ME.admin?' Upload a replacement to refresh the list — the columns must stay ERP Code, Station Name, State.':'')+'</p>'+(ME.admin?'<div id="p-mast" style="margin-top:12px"></div>':'')+'</div>'+
    '<div class="card pad"><h3>Typed, not in the master</h3>'+(unlisted.length?'<p class="hint" style="margin-top:5px">Typed by requesters and not found in the station master. Worth adding.</p><ul style="margin:10px 0 0;padding-left:18px">'+unlisted.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul>':'<p class="hint" style="margin-top:5px">Nothing so far — every site used has matched the master.</p>')+
      '<div class="sep"></div><h3>Project names</h3><p class="hint" style="margin-top:5px">'+DB.projects.map(esc).join(', ')+'</p></div></div>'+
@@ -4814,6 +4849,13 @@ function exportUsersXlsx(){
   toast(rows.length+' users downloaded.','ok');
 }
 function wirePeople(v){
+  if(ME.owner&&DB.hoRule===undefined) loadHoRule();
+  if($('#hov-add',v)) $('#hov-add',v).onclick=async()=>{ const err=$('#hov-err',v), b=$('#hov-add',v), code=$('#hov-code',v).value.trim(), name=$('#hov-name',v).value.trim(); err.textContent='';
+    if(!code) return err.textContent='Enter the ERP code.'; if(name.length<2) return err.textContent='Enter the vendor name.';
+    b.disabled=true; try{ await rpc('ho_vendor_save',{p_code:code,p_name:name}); DB.hoRule=undefined; await loadHoRule(); toast(name+' added to the direct work order list.','ok'); render(); }
+    catch(e){ b.disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
+  $$('[data-hovrm]',v).forEach(b=>b.onclick=async()=>{ if(b.dataset.sure!=='1'){ b.dataset.sure='1'; b.textContent='Tap again to remove'; setTimeout(()=>{ if(document.body.contains(b)){ b.dataset.sure=''; b.textContent='Remove'; } },4000); return; }
+    b.disabled=true; try{ await rpc('ho_vendor_remove',{p_code:b.dataset.hovrm}); DB.hoRule=undefined; await loadHoRule(); toast('Vendor removed from the direct work order list.','ok'); render(); }catch(e){ b.disabled=false; fail(e); } });
   $('#p-me',v).onclick=()=>{ if(DB.orgReady) go({name:'me'}); else profileDialog(); };
   if($('#p-search',v)) $('#p-search',v).oninput=()=>{peopleQ=$('#p-search',v).value; const p=$('#p-search',v).selectionStart; render();
     const n=$('#p-search'); if(n){n.focus();n.setSelectionRange(p,p)}};
@@ -7091,6 +7133,9 @@ function viewFlowDetail(id){
     (flowCanDelete(f)?'<button class="btn bad sm" id="fl-del">Delete request</button>':'')+'</div>';
   if(flowHeld(f)) left+='<div class="banner hold" id="fl-heldbar"><div style="flex:1;min-width:0"><b>On hold</b> — put on hold by '+esc(user(f.heldBy||f.requesterId).name)+(f.heldAt?' on '+esc(fmtDT(f.heldAt)):'')+'.<div style="margin-top:4px">Reason: '+esc(f.heldReason||'—')+'</div><div class="hint" style="margin-top:4px">Nobody can act on this file until it is resumed. It will go on from the same stage.</div></div>'+
     (f.requesterId===ME.id||ME.owner?'<button class="btn primary sm" id="fl-resume">▶ Resume</button>':'')+'</div>';
+  if(f.department==='HO'&&f.fields&&(f.fields.vendor_listed||f.fields.vendor_other))
+    left+='<div class="banner" id="fl-hovendor" style="margin-bottom:12px"><div style="min-width:0">Vendor: <b>'+esc(f.fields.vendor_listed||f.fields.vendor_other)+'</b>'+(f.fields.vendor_code?' <span class="hint num">'+esc(f.fields.vendor_code)+'</span>':'')+
+      '<div class="hint" style="margin-top:3px">'+(f.fields.vendor_listed?'On the direct work order list — raised as a work order, with no indent.':'Named by the raiser on the indent. Not on the direct work order list.')+'</div></div></div>';
   if(cngMulti(f)) left+=cngKidsHTML(f);
   if(cngChild(f)){ const par=DB.flows.find(x=>x.id===f.fields.parent_indent);
     left+='<div class="banner" id="fl-poparent" style="margin-bottom:12px"><div style="flex:1;min-width:0"><b>PO / WO '+esc(f.fields.po_no||'')+'</b> under indent <b>'+esc(f.fields.parent_ref||'')+'</b>'+(f.fields.indent_title?' · '+esc(f.fields.indent_title):'')+
