@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v177';
+const APP_VER='v178';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3640,13 +3640,36 @@ function closeThen(close,fn){ close(); if(!skipPop){ setTimeout(fn,0); return; }
   window.addEventListener('popstate',run,{once:true}); setTimeout(run,600); }
 let wtTab='todo', wtDetail={id:null,events:[],files:[],loading:false}, wtDoneFiles=[], wtComFiles=[];
 async function loadWTasks(){
+  if(DB.wa===undefined) loadWaState();
   const r=await SB.rpc('wt_list');
   if(r.error){ DB.wtReady=false; DB.wtasks=[]; return; }              // before migration 116 the page stays as it was
   DB.wtReady=true;
   DB.wtasks=(r.data||[]).map(wtMap);
 }
 const wtFind=id=>(DB.wtasks||[]).find(x=>x.id===id)||(DB.wtAll||[]).find(x=>x.id===id);
-const wtMap=t=>({id:t.id,ref:t.ref,kind:t.kind,title:t.title,details:t.details||'',priority:t.priority,dueOn:t.due_on||'',dueTime:String(t.due_time||'').slice(0,5),loop:t.loop||[],createdBy:t.created_by,status:t.status,madeBy:t.made_by||null,approval:t.approval||'none',approvedAt:ts(t.approved_at),editedAt:ts(t.edited_at),
+/* ---- v178 (148): WhatsApp for tasks. The server decides who gets what; the app shows the choice and the result. ----
+   DB.wa: undefined = not asked yet · false = migration 148 not run · {on,test} */
+let waBusy=false;
+function loadWaState(force){ if(waBusy||(DB.wa!==undefined&&!force)) return Promise.resolve(); waBusy=true;
+  return SB.rpc('wa_state').then(r=>{ waBusy=false; DB.wa=r.error?false:{on:!!(r.data&&r.data.on),test:(r.data&&r.data.test)||null}; },()=>{ waBusy=false; DB.wa=false; }); }
+const waOn=()=>!!(DB.wa&&DB.wa.on);
+// would this person get a WhatsApp message now? (Test: only the picked people)  and do they have a number?
+const waFor=id=>waOn()&&(!DB.wa.test||DB.wa.test.indexOf(id)>-1);
+const waNoNum=id=>waFor(id)&&String(user(id).phone||'').replace(/\D/g,'').length<10;
+const waTimesTxt=a=>!a||!a.length?'none':a.map(tOn).join(' and ')+' every day';
+// the reminder chooser used in New task and Edit the task
+function waPickHTML(p,n,t1,t2){ return '<div id="'+p+'-wa" style="margin-top:12px"><label for="'+p+'-wan">WhatsApp reminders</label><div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><select id="'+p+'-wan" style="width:auto;min-width:150px"><option value="0" '+(n===0?'selected':'')+'>None</option><option value="1" '+(n===1?'selected':'')+'>1 a day</option><option value="2" '+(n===2?'selected':'')+'>2 a day</option></select>'+
+  '<input id="'+p+'-wat1" type="time" min="06:00" max="22:00" value="'+esc(t1)+'" aria-label="Time of the first reminder" style="width:124px'+(n<1?';display:none':'')+'"><input id="'+p+'-wat2" type="time" min="06:00" max="22:00" value="'+esc(t2)+'" aria-label="Time of the second reminder" style="width:124px'+(n<2?';display:none':'')+'"></div>'+
+  '<div class="hint" style="margin-top:4px">The person gets a WhatsApp message when the task is given. Reminders go every day from tomorrow until they mark it done. After the due date they say it is overdue.</div></div>'; }
+function waPickWire(m,p){ const n=$('#'+p+'-wan',m); if(!n) return; n.onchange=()=>{ $('#'+p+'-wat1',m).style.display=+n.value>=1?'':'none'; $('#'+p+'-wat2',m).style.display=+n.value>=2?'':'none'; }; }
+// what was chosen, as the server wants it; throws a plain sentence when a time is missing
+function waPickRead(m,p){ const n=$('#'+p+'-wan',m); if(!n) return undefined; const c=+n.value, out=[];
+  if(c>=1){ const a=$('#'+p+'-wat1',m).value; if(!a) throw new Error('Give the time of the WhatsApp reminder.'); out.push(a); }
+  if(c>=2){ const b=$('#'+p+'-wat2',m).value; if(!b) throw new Error('Give the time of the second WhatsApp reminder.'); out.push(b); }
+  return out; }
+const WA_KIND={new:'New task',reminder:'Reminder',overdue:'Overdue notice',done:'Marked done',test:'Test'};
+const WA_ST={queued:'waiting to go',sending:'going',sent:'sent',delivered:'delivered',read:'read',failed:'not delivered',skipped:'not sent'};
+const wtMap=t=>({id:t.id,ref:t.ref,kind:t.kind,title:t.title,details:t.details||'',priority:t.priority,dueOn:t.due_on||'',dueTime:String(t.due_time||'').slice(0,5),waTimes:(t.wa_times||[]).map(x=>String(x).slice(0,5)),loop:t.loop||[],createdBy:t.created_by,status:t.status,madeBy:t.made_by||null,approval:t.approval||'none',approvedAt:ts(t.approved_at),editedAt:ts(t.edited_at),
     rating:t.rating,ratingNote:t.rating_note||'',cancelWhy:t.cancel_why||'',createdAt:ts(t.created_at),closedAt:ts(t.closed_at),
     people:(t.people||[]).map(p=>({userId:p.user_id,part:p.part||'',dueOn:p.due_on||'',dueTime:String(p.due_time||'').slice(0,5),extTime:String(p.ext_time||'').slice(0,5),status:p.status,declineWhy:p.decline_why||'',submitNote:p.submit_note||'',submittedAt:ts(p.submitted_at),
       rating:p.rating,ratingNote:p.rating_note||'',returned:p.returned||0,extDue:p.ext_due||'',extWhy:p.ext_why||''}))});
@@ -3810,7 +3833,7 @@ function wtGroupEdit(g,done,start){
     }});
 }
 function wtNewDialog(pre){
-  const d={kind:(pre&&pre.kind)||'single',owner:null,loop:[],people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:'',time:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||'',time:''}),files:[]};
+  const d={kind:(pre&&pre.kind)||'single',owner:null,loop:[],wa:{n:1,t1:'10:00',t2:'16:00'},people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:'',time:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||'',time:''}),files:[]};
   const KINDS=[['personal','For me'],['single','One person'],['shared','Shared'],['split','Split']];
   const HELP={personal:'A to-do for yourself.',single:'One person does it and presses Done. You accept and rate.',shared:'Given to several people together. Anyone of them presses Done and it is done for all. You give one rating, for all of them.',split:'One task with parts. Each person does and submits their own part, and you rate each person separately.'};
   modal({title:'New task',
@@ -3824,17 +3847,24 @@ function wtNewDialog(pre){
       '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="nt-due" id="nt-duel">Due date</label><input id="nt-due" type="date" min="'+esc(DAY())+'"></div><div><label for="nt-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="nt-time" type="time"></div></div>'+
       '<div class="hint" style="margin-top:4px">With a time, the task is due at that time. Without one, by the end of that day.</div>'+
       '<div style="margin-top:10px"><label for="nt-pri">Priority</label><select id="nt-pri"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></div>'+
-      '<div id="nt-groups" style="margin-top:12px"></div><div id="nt-people" style="margin-top:12px"></div><div id="nt-loop" style="margin-top:12px"></div><div id="nt-owner" style="margin-top:12px"></div><div id="nt-files" style="margin-top:12px"></div><div id="nt-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
+      '<div id="nt-wabox"></div><div id="nt-groups" style="margin-top:12px"></div><div id="nt-people" style="margin-top:12px"></div><div id="nt-wanote" class="hint" style="margin-top:6px;color:var(--hold)"></div><div id="nt-loop" style="margin-top:12px"></div><div id="nt-owner" style="margin-top:12px"></div><div id="nt-files" style="margin-top:12px"></div><div id="nt-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
     footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="nt-go">Create task</button>',
     onOpen:(m,close)=>{
       voiceWire(m);
       uploader($('#nt-files',m),d.files,{mode:'support',label:'Attach files or photos (optional)'});
+      const waKeep=()=>{ if($('#nt-wan',m)){ d.wa.n=+$('#nt-wan',m).value; d.wa.t1=$('#nt-wat1',m).value||d.wa.t1; d.wa.t2=$('#nt-wat2',m).value||d.wa.t2; } };
+      const waPaint=()=>{ const wb=$('#nt-wabox',m), wn=$('#nt-wanote',m); if(!wb) return; waKeep();
+        if(d.kind==='personal'||!waOn()){ wb.innerHTML=''; wn.textContent=''; return; }
+        wb.innerHTML=waPickHTML('nt',d.wa.n,d.wa.t1,d.wa.t2); waPickWire(m,'nt');
+        const none=d.people.filter(x=>waNoNum(x.id)).map(x=>user(x.id).name);
+        wn.textContent=none.length?'No WhatsApp number for '+none.join(', ')+': the task is given, the WhatsApp message is not sent.':''; };
       const keep=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); };
       const paint=()=>{
         $('#nt-kind',m).innerHTML=KINDS.map(k=>'<button type="button" data-k="'+k[0]+'" class="'+(d.kind===k[0]?'on':'')+'">'+k[1]+'</button>').join('');
         $$('#nt-kind button',m).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.kind=b.dataset.k; if(d.kind==='single'&&d.people.length>1) d.people=d.people.slice(0,1); paint(); });
         $('#nt-help',m).textContent=HELP[d.kind]; $('#nt-duel',m).textContent=d.kind==='personal'?'Due date (optional)':'Due date';
         const pm=$('#nt-people',m), om=$('#nt-owner',m), lm=$('#nt-loop',m), gm=$('#nt-groups',m);
+        waPaint();
         if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; lm.innerHTML=''; gm.innerHTML=''; d.owner=null; d.loop=[]; $('#nt-go',m).textContent='Create task'; return; }
         // v175 (145): my groups — one tap puts the group's people in; they can still be changed below
         const GL=Array.isArray(DB.wtGroups)?DB.wtGroups:[];
@@ -3868,7 +3898,8 @@ function wtNewDialog(pre){
         $$('[data-lrm]',lm).forEach(b=>b.onclick=()=>{ keep(); d.loop.splice(+b.dataset.lrm,1); paint(); });
         personPicker($('#nt-lpick',lm),{placeholder:'Search a person to keep in loop',exclude:()=>[ME.id].concat(d.owner?[d.owner]:[]).concat(d.people.map(x=>x.id)).concat(d.loop),onPick:id=>{ keep(); d.loop.push(id); paint(); }});
       };
-      paint(); if(!Array.isArray(DB.wtGroups)&&DB.wtGroups!==false) loadWtGroups().then(()=>{ if(document.body.contains(m)&&Array.isArray(DB.wtGroups)&&DB.wtGroups.length){ keep(); paint(); } });
+      paint(); if(DB.wa===undefined) loadWaState().then(()=>{ if(document.body.contains(m)) waPaint(); });
+      if(!Array.isArray(DB.wtGroups)&&DB.wtGroups!==false) loadWtGroups().then(()=>{ if(document.body.contains(m)&&Array.isArray(DB.wtGroups)&&DB.wtGroups.length){ keep(); paint(); } });
       if(pre){ if(pre.title) $('#nt-title',m).value=pre.title; if(pre.details) $('#nt-det',m).value=pre.details; if(pre.due_on) $('#nt-due',m).value=pre.due_on; if(pre.priority) $('#nt-pri',m).value=pre.priority; }
       $('#nt-go',m).onclick=async()=>{ voiceStop(); const err=$('#nt-err',m); err.textContent='';
         $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; });
@@ -3876,23 +3907,30 @@ function wtNewDialog(pre){
         if(d.kind==='split'&&d.people.some(x=>x.time&&!x.due)){ err.textContent='A part\'s own time needs its own date. Give the date, or clear the time.'; return; }
         const dtm=$('#nt-time',m).value||''; if(dtm&&!$('#nt-due',m).value){ err.textContent='Give a date with the time.'; return; }
         try{ $('#nt-go',m).disabled=true; const args={p_kind:d.kind,p_title:$('#nt-title',m).value,p_details:$('#nt-det',m).value,p_priority:$('#nt-pri',m).value,p_due:$('#nt-due',m).value||null,p_people:people,p_files:filesPayload(d.files)}; if(d.owner&&d.kind!=='personal') args.p_owner=d.owner; if(dtm) args.p_due_time=dtm; if(d.kind!=='personal'&&d.loop.length) args.p_loop=d.loop.slice();
+          if(d.kind!=='personal'&&waOn()){ const w=waPickRead(m,'nt'); if(w) args.p_wa=w; }
+          const noNum=d.kind==='personal'?[]:d.people.filter(x=>waNoNum(x.id)).map(x=>user(x.id).name);
           const id=await rpc('wt_create',args);
-          await loadWTasks(); toast(args.p_owner?'Sent to '+user(args.p_owner).name+' for approval.':'Task created.','ok'); wtTab=d.kind==='personal'?'todo':'given'; closeThen(close,()=>go({name:'task',id})); }
+          await loadWTasks(); toast(args.p_owner?'Sent to '+user(args.p_owner).name+' for approval.':'Task created.','ok');
+          if(noNum.length) toast('No WhatsApp number for '+noNum.join(', ')+'. The WhatsApp message was not sent; they are told in SETU.','bad'); wtTab=d.kind==='personal'?'todo':'given'; closeThen(close,()=>go({name:'task',id})); }
         catch(e){ $('#nt-go',m).disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
     }});
 }
 /* ---- one task ---- */
 async function wtLoadDetail(id){
   wtDetail={id,events:[],files:[],loading:true};
-  const r=await Promise.all([SB.from('work_task_events').select('*').eq('task_id',id).order('id'),SB.from('work_task_files').select('*').eq('task_id',id).order('at'),ME.owner?SB.rpc('wt_edit_history',{p_task:id}):Promise.resolve({data:[]})]);
+  const r=await Promise.all([SB.from('work_task_events').select('*').eq('task_id',id).order('id'),SB.from('work_task_files').select('*').eq('task_id',id).order('at'),ME.owner?SB.rpc('wt_edit_history',{p_task:id}):Promise.resolve({data:[]}),DB.wa?SB.rpc('wa_for_task',{p_task:id}):Promise.resolve({data:[]})]);
   if(wtDetail.id!==id) return;
-  wtDetail={id,loading:false,edits:(r[2]&&!r[2].error&&r[2].data)||[],events:(r[0].data||[]).map(e=>({id:e.id,userId:e.user_id,by:e.by_name,action:e.action,detail:e.detail||'',at:ts(e.at),editedAt:ts(e.edited_at),mentions:e.mentions||[]})),files:(r[1].data||[]).map(f=>({id:f.id,userId:f.user_id,name:f.name,path:f.path,size:f.size,at:ts(f.at)}))};
+  wtDetail={id,loading:false,edits:(r[2]&&!r[2].error&&r[2].data)||[],wa:((r[3]&&!r[3].error&&r[3].data)||[]).map(x=>({userId:x.user_id,kind:x.kind,status:x.status,error:x.error||'',at:ts(x.at)})),events:(r[0].data||[]).map(e=>({id:e.id,userId:e.user_id,by:e.by_name,action:e.action,detail:e.detail||'',at:ts(e.at),editedAt:ts(e.edited_at),mentions:e.mentions||[],via:e.via||''})),files:(r[1].data||[]).map(f=>({id:f.id,userId:f.user_id,name:f.name,path:f.path,size:f.size,at:ts(f.at)}))};
   if(ROUTE.name==='task'&&ROUTE.id===id&&!typingInView()) render();
 }
 const WT_ACT={created:'created the task',submitted:'marked it done',accepted:'accepted',closed:'Task closed','kept in loop':'kept in loop','removed from loop':'removed from loop','sent back':'sent it back',declined:'declined','asked for time':'asked for more time','more time given':'gave more time','more time refused':'did not give more time',changed:'changed',cancelled:'cancelled the task','person added':'added',approved:'approved it',refused:'refused it',withdrawn:'withdrew it'};
 // v156: a comment / the task wording can be edited for one hour
 const WT_EDIT_MS=3600000;
 const wtCanEditCom=e=>e.action==='comment'&&e.userId===ME.id&&Date.now()-e.at<WT_EDIT_MS;
+// v178: the latest WhatsApp message to one person on the open task, in one line
+function waLineHTML(uid){ if(!wtDetail.wa||!wtDetail.wa.length) return ''; const L=wtDetail.wa.filter(x=>x.userId===uid); if(!L.length) return ''; const x=L[L.length-1];
+  const bad=x.status==='failed'||x.status==='skipped';
+  return '<div class="hint" data-wa="'+esc(x.status)+'"'+(bad?' style="color:var(--hold)"':'')+'>WhatsApp · '+esc(WA_KIND[x.kind]||x.kind)+': '+(x.status==='skipped'&&/No WhatsApp number/.test(x.error)?'no WhatsApp number, message not sent':esc(WA_ST[x.status]||x.status)+(bad&&x.error?' ('+esc(x.error)+')':'')+(bad?'':' · '+esc(fmtDT(x.at))))+'</div>'; }
 const wtWordingOpen=t=>t.kind==='personal'||Date.now()-(t.approvedAt||t.createdAt)<WT_EDIT_MS;
 // the people named with @ in a text (longest names first, so "@Ravi Kumar" is not also read as "@Ravi")
 function wtMentionIds(text){ let low=String(text||'').toLowerCase(); if(low.indexOf('@')<0) return []; const out=[];
@@ -3921,6 +3959,8 @@ function viewTask(id){
       '<span class="tag '+WT_PRI[t.priority][0]+'">'+WT_PRI[t.priority][1]+' priority</span>'+(t.dueOn?'<span class="tag '+(open&&wtLate(t)?'t-bad':'t-wait')+'" id="tk-due">'+(open&&wtLate(t)?'Overdue · ':'Due ')+esc(wtDueTxt(t.dueOn,t.dueTime))+'</span>':'')+(wtInLoop(t)?'<span class="tag t-wait">In loop</span>':'')+(t.rating?stars(t.rating):'')+'</div>'+
     (wtInLoop(t)&&open?'<p class="hint" id="tk-loopme" style="margin:0 0 8px">You are kept in loop on this task: you can read it and comment.</p>':'')+
     (t.details?'<p style="margin:0 0 8px;white-space:pre-wrap">'+esc(t.details)+'</p>':'')+
+    (t.kind!=='personal'&&waOn()&&(open||prop)?'<div class="hint" id="tk-wa" style="margin-bottom:4px">WhatsApp reminders: '+esc(waTimesTxt(t.waTimes))+'</div>':'')+
+    (t.kind!=='personal'&&wtDetail.id===id&&mine&&waLineHTML(ME.id)?'<div id="tk-wame">'+waLineHTML(ME.id)+'</div>':'')+
     (t.kind!=='personal'?'<div class="hint">'+(prop||t.approval==='refused'||t.approval==='withdrawn'?'In the name of':'Given by')+' <b data-person="'+by.id+'" style="cursor:pointer;color:var(--ink)">'+esc(by.name)+'</b> on '+esc(fmtD(t.createdAt))+(maker?' · created by <b data-person="'+maker.id+'" style="cursor:pointer;color:var(--ink)">'+esc(maker.name)+'</b>':'')+(t.editedAt?' · <span id="tk-edited">edited</span>':'')+'</div>':'')+
     (wtDetail.id===id&&(wtDetail.edits||[]).some(x=>!x.event_id)?'<div class="hint" id="tk-wasword" style="margin-top:6px">'+wtDetail.edits.filter(x=>!x.event_id).map(x=>'Before the edit ('+esc(x.what)+', '+esc(x.by)+'): '+esc(x.old)).join('<br>')+'</div>':'')+
     (prop&&mine?'<div id="tk-prop" style="margin-top:12px;padding:12px;border:1px solid var(--hold);border-radius:12px"><b>'+esc(maker?maker.name:'Someone')+' created this task in your name.</b><div class="hint" style="margin:4px 0 10px">If you approve, it is given to the people below as a task from you, and you accept and rate the work. Nobody has been told yet.</div><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn primary" id="tk-apv">Approve</button><button class="btn" id="tk-rfs">Refuse</button></div></div>':'')+
@@ -3937,7 +3977,7 @@ function viewTask(id){
         return '<div style="padding:11px 16px;border-top:1px solid var(--line)" data-prow="'+u.id+'"><div class="row" style="gap:10px;align-items:flex-start;flex-wrap:wrap">'+avHTML(u,'sm')+'<div style="min-width:0;flex:1"><b data-person="'+u.id+'" style="cursor:pointer">'+esc(u.name)+'</b> '+st+(p.rating?' '+stars(p.rating):'')+
           (p.part?'<div style="margin-top:2px">'+esc(p.part)+'</div>':'')+(p.dueOn?'<div class="hint">'+(late?'<span style="color:var(--stop)">Overdue · </span>':'Due ')+esc(wtDueTxt(p.dueOn,p.dueTime))+'</div>':'')+
           (p.status==='declined'&&p.declineWhy?'<div class="hint">“'+esc(p.declineWhy)+'”</div>':'')+(p.submitNote&&p.status!=='open'?'<div class="hint">Note: '+esc(p.submitNote)+'</div>':'')+(p.ratingNote?'<div class="hint">Remark: '+esc(p.ratingNote)+'</div>':'')+
-          (p.extDue&&p.status==='open'?'<div class="hint" style="color:var(--hold)">Asks for time until '+esc(wtDueTxt(p.extDue,p.extTime))+' — '+esc(p.extWhy)+'</div>':'')+'</div>'+
+          (p.extDue&&p.status==='open'?'<div class="hint" style="color:var(--hold)">Asks for time until '+esc(wtDueTxt(p.extDue,p.extTime))+' — '+esc(p.extWhy)+'</div>':'')+(wtDetail.id===id?waLineHTML(u.id):'')+'</div>'+
           (mine&&open&&p.status==='submitted'?'<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ok" data-acc="'+u.id+'">Accept &amp; rate</button><button class="btn sm" data-ret="'+u.id+'">Send back</button></div>':'')+
           (mine&&open&&p.status==='open'&&p.extDue?'<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ok" data-extok="'+u.id+'">Give time</button><button class="btn sm" data-extno="'+u.id+'">Refuse</button></div>':'')+'</div></div>'; }).join('')+'</div>';
   }
@@ -3956,7 +3996,7 @@ function viewTask(id){
   // comments + history
   html+='<div class="card pad" id="tk-thread"><h3 style="margin:0 0 8px">Comments and history</h3>'+
     (wtDetail.id!==id||wtDetail.loading?'<p class="hint" style="margin:0 0 10px">Loading…</p>':wtDetail.events.map(e=>e.action==='comment'
-      ?'<div style="margin:0 0 10px;padding:9px 12px;background:var(--surface-2);border-radius:12px" data-com="'+e.id+'"><b style="font-size:13px">'+esc(e.by)+'</b> <span class="hint">'+esc(fmtDT(e.at))+(e.editedAt?' · edited':'')+'</span>'+(wtCanEditCom(e)?' <button type="button" class="btn sm ghost" data-comedit="'+e.id+'" style="padding:0 8px;font-size:12px">Edit</button>':'')+'<div style="white-space:pre-wrap;margin-top:2px">'+wtComHTML(e.detail,e.mentions)+'</div>'+
+      ?'<div style="margin:0 0 10px;padding:9px 12px;background:var(--surface-2);border-radius:12px" data-com="'+e.id+'"><b style="font-size:13px">'+esc(e.by)+'</b> <span class="hint">'+esc(fmtDT(e.at))+(e.editedAt?' · edited':'')+'</span>'+(e.via==='whatsapp'?' <span class="tag t-ok" data-via="whatsapp" style="font-size:11px">via WhatsApp</span>':'')+(wtCanEditCom(e)?' <button type="button" class="btn sm ghost" data-comedit="'+e.id+'" style="padding:0 8px;font-size:12px">Edit</button>':'')+'<div style="white-space:pre-wrap;margin-top:2px">'+wtComHTML(e.detail,e.mentions)+'</div>'+
         ((wtDetail.edits||[]).some(x=>x.event_id===e.id)?'<div class="hint" style="margin-top:4px">'+wtDetail.edits.filter(x=>x.event_id===e.id).map(x=>'Before the edit: '+esc(x.old)).join('<br>')+'</div>':'')+'</div>'
       :'<div class="hint" style="margin:0 0 8px">'+(e.action==='closed'?'<b style="color:var(--ink)">Task closed</b>':'<b style="color:var(--ink)">'+esc(e.by)+'</b> '+esc(WT_ACT[e.action]||e.action))+(e.detail&&e.action!=='created'?' — '+esc(e.detail):'')+' · '+esc(fmtDT(e.at))+'</div>').join(''))+
     (t.kind==='personal'&&!mine?'':(t.kind!=='personal'&&(t.status==='done'||t.status==='cancelled'))?'<p class="hint" id="tk-comshut" style="margin:0">This task is closed, so comments are closed too.</p>':'<textarea id="tk-com" rows="2" maxlength="1000" placeholder="'+(prop||t.kind==='personal'?'Write a comment':'Write a comment. Type @ to name a person; they are told.')+'"></textarea><div id="tk-men"></div><div id="tk-cfiles" style="margin-top:8px"></div><div class="row" style="margin-top:8px"><button class="btn" id="tk-comgo">Add comment</button></div>')+'</div>';
@@ -3995,8 +4035,10 @@ function wireTask(v){
       open:m=>wtMentionWire($('#ak-com',m),$('#ak-men',m)),
       run:m=>{ const txt=$('#ak-com',m).value, ids=t.kind==='personal'?[]:wtMentionIds(txt), a={p_event:e.id,p_text:txt}; if(ids.length) a.p_mentions=ids; return rpc('wt_comment_edit',a); }}); });
   if($('#tk-edit',v)) $('#tk-edit',v).onclick=()=>ask({title:'Edit the task',intro:wtWordingOpen(t)?(t.kind==='personal'?'':'The wording can be changed for one hour after the task is given. The due date and the priority can be changed any time.'):'The wording is locked: more than one hour has passed. You can still change the due date and the priority.',fields:'<label for="ak-title">Task</label><input id="ak-title" type="text" maxlength="200" value="'+esc(t.title)+'"'+(wtWordingOpen(t)?'':' disabled')+'><label for="ak-det" style="margin-top:10px">Details</label><textarea id="ak-det" rows="2" maxlength="4000"'+(wtWordingOpen(t)?'':' disabled')+'>'+esc(t.details)+'</textarea>'+
-      '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="ak-due">Due date</label><input id="ak-due" type="date" value="'+esc(t.dueOn)+'"></div><div><label for="ak-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="ak-time" type="time" value="'+esc(t.dueTime||'')+'"></div></div><div style="margin-top:10px"><label for="ak-pri">Priority</label><select id="ak-pri">'+['high','medium','low'].map(k=>'<option value="'+k+'" '+(t.priority===k?'selected':'')+'>'+WT_PRI[k][1]+'</option>').join('')+'</select></div>',go:'Save',done:'Saved.',
-    run:m=>{ const a={p_task:id,p_title:$('#ak-title',m).value,p_details:$('#ak-det',m).value,p_priority:$('#ak-pri',m).value,p_due:$('#ak-due',m).value||null}, tm=$('#ak-time',m).value||''; if(tm&&!a.p_due) throw new Error('Give a date with the time'); if(tm||t.dueTime) a.p_due_time=tm||null; return rpc('wt_update',a); }});
+      '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="ak-due">Due date</label><input id="ak-due" type="date" value="'+esc(t.dueOn)+'"></div><div><label for="ak-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="ak-time" type="time" value="'+esc(t.dueTime||'')+'"></div></div><div style="margin-top:10px"><label for="ak-pri">Priority</label><select id="ak-pri">'+['high','medium','low'].map(k=>'<option value="'+k+'" '+(t.priority===k?'selected':'')+'>'+WT_PRI[k][1]+'</option>').join('')+'</select></div>'+
+      (t.kind!=='personal'&&waOn()?waPickHTML('ak',(t.waTimes||[]).length,(t.waTimes||[])[0]||'10:00',(t.waTimes||[])[1]||'16:00'):''),go:'Save',done:'Saved.',
+    open:m=>waPickWire(m,'ak'),
+    run:m=>{ const a={p_task:id,p_title:$('#ak-title',m).value,p_details:$('#ak-det',m).value,p_priority:$('#ak-pri',m).value,p_due:$('#ak-due',m).value||null}, tm=$('#ak-time',m).value||''; if(tm&&!a.p_due) throw new Error('Give a date with the time'); if(tm||t.dueTime) a.p_due_time=tm||null; const w=waPickRead(m,'ak'); if(w) a.p_wa=w; return rpc('wt_update',a); }});
   if($('#tk-addp',v)) $('#tk-addp',v).onclick=()=>{ let pid=null; ask({title:'Add a person',intro:t.kind==='single'?'With two people it becomes a shared task: anyone of them marks it done, one rating for both.':'',fields:'<label>Person</label><div id="ak-pick"></div><div id="ak-sel" style="margin-top:6px"></div>'+(t.kind==='split'?'<label for="ak-part" style="margin-top:10px">Their part</label><input id="ak-part" type="text" maxlength="300"><div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="ak-pdue">Own due date (optional)</label><input id="ak-pdue" type="date" min="'+esc(DAY())+'"></div><div><label for="ak-ptime">Own due time (optional)</label><input id="ak-ptime" type="time"></div></div>':''),go:'Add',done:'Added.',
     open:m=>personPicker($('#ak-pick',m),{placeholder:'Search a name or employee ID',exclude:()=>[ME.id].concat(t.people.filter(p=>p.status!=='declined').map(p=>p.userId)),onPick:x=>{ pid=x; $('#ak-sel',m).innerHTML='<span class="tag t-prog">'+esc(user(x).name)+'</span>'; }}),
     run:m=>{ if(!pid) throw new Error('Choose a person'); const o={user_id:pid,part:t.kind==='split'?$('#ak-part',m).value:'',due_on:t.kind==='split'?($('#ak-pdue',m).value||''):''}; if(t.kind==='split'){ const tm=$('#ak-ptime',m).value||''; if(tm&&!o.due_on) throw new Error('The own time needs its own date'); if(tm) o.due_time=tm; } return rpc('wt_add_people',{p_task:id,p_people:[o]}); }}); };
@@ -4816,6 +4858,7 @@ function viewPeople(){
        '<div style="max-height:340px;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:10px"><table class="cards" style="margin:0"><thead><tr><th>Vendor</th><th>ERP code</th><th></th></tr></thead><tbody>'+
        DB.hoRule.vendors.map(x=>'<tr><td><b>'+esc(x.name)+'</b></td><td class="num">'+esc(x.code)+'</td><td style="text-align:right"><button class="btn sm ghost" data-hovrm="'+esc(x.code)+'" style="color:var(--stop)">Remove</button></td></tr>').join('')+'</tbody></table></div><div class="hint" style="margin-top:6px">'+DB.hoRule.vendors.length+' vendors. Adding a code that is already there changes its name.</div>'
        :'<p class="hint">Loading…</p>')+'</div>':'')+
+   (ME.owner&&DB.waCfg!==false?waCardHTML():'')+
    '<div class="grid g2" style="margin-top:16px;align-items:start"><div class="card pad"><h3>Station master</h3><p class="hint" style="margin-top:5px">'+STATIONS.length+' stations loaded.'+(ME.admin?' Upload a replacement to refresh the list — the columns must stay ERP Code, Station Name, State.':'')+'</p>'+(ME.admin?'<div id="p-mast" style="margin-top:12px"></div>':'')+'</div>'+
    '<div class="card pad"><h3>Typed, not in the master</h3>'+(unlisted.length?'<p class="hint" style="margin-top:5px">Typed by requesters and not found in the station master. Worth adding.</p><ul style="margin:10px 0 0;padding-left:18px">'+unlisted.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul>':'<p class="hint" style="margin-top:5px">Nothing so far — every site used has matched the master.</p>')+
      '<div class="sep"></div><h3>Project names</h3><p class="hint" style="margin-top:5px">'+DB.projects.map(esc).join(', ')+'</p></div></div>'+
@@ -4848,8 +4891,42 @@ function exportUsersXlsx(){
   XLSX.writeFile(wb,'setu-users-'+new Date().toISOString().slice(0,10)+'.xlsx');
   toast(rows.length+' users downloaded.','ok');
 }
+/* ---- v178 (148): the owner's WhatsApp card ---- */
+let waCfgBusy=false, waDraft=null;
+function loadWaCfg(){ if(waCfgBusy) return Promise.resolve(); waCfgBusy=true;
+  return SB.rpc('wa_cfg_get').then(r=>{ waCfgBusy=false; DB.waCfg=r.error?false:r.data; waDraft=null; if(ROUTE.name==='people'&&!typingInView()) render(); },()=>{ waCfgBusy=false; DB.waCfg=false; }); }
+function waCardHTML(){ const c=DB.waCfg; if(!c) return '<div class="card pad" id="wa-card" style="margin-top:16px"><h3>WhatsApp for tasks</h3><p class="hint">Loading…</p></div>';
+  const d=waDraft||(waDraft={mode:c.mode,test:(c.test_users||[]).slice()}), cnt=o=>['sent','delivered','read','failed','skipped','queued'].filter(k=>o&&o[k]).map(k=>o[k]+' '+WA_ST[k]).join(' · ')||'nothing';
+  const sentAll=o=>((o&&o.sent)||0)+((o&&o.delivered)||0)+((o&&o.read)||0);
+  return '<div class="card pad" id="wa-card" style="margin-top:16px"><h3>WhatsApp for tasks</h3>'+
+    '<p class="hint" style="margin-top:5px">Task messages and reminders go out through the company\'s AiSensy WhatsApp number. A reply on WhatsApp comes into the task as a comment.</p>'+
+    (c.send_note?'<div class="banner" id="wa-note" style="margin-top:10px;border-color:var(--stop)"><div><b>The sender reports a problem.</b> '+esc(c.send_note)+'</div></div>':'')+
+    (c.hook_bad>0?'<div class="banner" id="wa-badsig" style="margin-top:10px;border-color:var(--hold)"><div><b>'+c.hook_bad+' call'+(c.hook_bad===1?'':'s')+' from AiSensy could not be checked</b> (last '+esc(fmtDT(ts(c.hook_bad_at)))+'). The secret AISENSY_WEBHOOK_SECRET in Supabase does not match the shared secret of the webhook in AiSensy. Replies are not coming in until it does.</div></div>':'')+
+    '<div class="seg" id="wa-mode" style="margin-top:12px">'+[['off','Off'],['test','Test'],['on','On for everyone']].map(k=>'<button type="button" data-wam="'+k[0]+'" class="'+(d.mode===k[0]?'on':'')+'">'+k[1]+'</button>').join('')+'</div>'+
+    '<p class="hint" style="margin:6px 0 0">'+(d.mode==='off'?'Nothing is sent and nobody sees the WhatsApp choice on a task.':d.mode==='test'?'Only the people below get WhatsApp messages, and only they (and you) see the reminder choice when giving a task.':'Everyone with a mobile number on their profile gets the messages.')+'</p>'+
+    (d.mode==='test'?'<div style="margin-top:10px"><label>People in the test</label>'+(d.test.length?'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">'+d.test.map((id,i)=>'<span class="tag t-wait" style="display:inline-flex;gap:6px;align-items:center">'+esc(user(id).name)+(String(user(id).phone||'').replace(/\D/g,'').length<10?' · no number':'')+' <button type="button" data-watrm="'+i+'" style="border:0;background:none;cursor:pointer;font-size:14px;line-height:1;padding:0" aria-label="Remove">✕</button></span>').join('')+'</div>':'')+'<div id="wa-tpick"></div></div>':'')+
+    '<details style="margin-top:12px"><summary class="hint" style="cursor:pointer">Template names and language (change only if AiSensy approved them under other names)</summary><div class="grid g2" style="gap:10px;margin-top:8px">'+
+      [['tpl_new','New task'],['tpl_reminder','Reminder'],['tpl_overdue','Overdue'],['tpl_done','Marked done'],['lang','Language code']].map(k=>'<div><label for="wa-'+k[0]+'" style="font-size:12px">'+k[1]+'</label><input id="wa-'+k[0]+'" type="text" maxlength="80" value="'+esc(c[k[0]]||'')+'" autocomplete="off"></div>').join('')+'</div></details>'+
+    '<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn primary" id="wa-save">Save</button><button class="btn" id="wa-test">Send a test message to my number</button><button class="btn ghost" id="wa-refresh">Refresh</button></div><div id="wa-err" class="hint" style="color:var(--stop);margin-top:6px"></div>'+
+    '<div class="sep"></div><div class="hint" id="wa-health"><b style="color:var(--ink)">Today:</b> '+esc(cnt(c.today))+'<br><b style="color:var(--ink)">Last 7 days:</b> '+esc(cnt(c.week))+' ('+sentAll(c.week)+' accepted by WhatsApp) · '+(c.replies_week||0)+' repl'+(c.replies_week===1?'y':'ies')+' added to tasks<br>'+
+      '<b style="color:var(--ink)">Last message sent:</b> '+(c.last_sent_at?esc(fmtDT(ts(c.last_sent_at))):'never')+' · <b style="color:var(--ink)">Last call from AiSensy:</b> '+(c.hook_last_at?esc(fmtDT(ts(c.hook_last_at))):'never')+(c.hook_dropped?' · '+c.hook_dropped+' not ours, dropped':'')+'<br>'+
+      (c.no_number?'<span style="color:var(--hold)">'+c.no_number+' active '+(c.mode==='test'?'test ':'')+(c.no_number===1?'person has':'people have')+' no usable mobile number on the profile.</span>':'Everyone who would get a message has a mobile number.')+'</div>'+
+    ((c.problems||[]).length?'<details style="margin-top:10px" id="wa-problems"><summary class="hint" style="cursor:pointer">Not sent or not delivered in the last 7 days ('+c.problems.length+')</summary><div style="margin-top:6px">'+c.problems.map(x=>'<div class="hint" style="margin:0 0 4px">'+esc(fmtDT(ts(x.at)))+' · <b style="color:var(--ink)">'+esc(x.who||'')+'</b> · '+esc(x.task||'test')+' · '+esc(WA_KIND[x.kind]||x.kind)+' — '+esc(x.error||WA_ST[x.status]||'')+'</div>').join('')+'</div></details>':'')+
+    ((c.unmatched||[]).length?'<details style="margin-top:10px" id="wa-unmatched"><summary class="hint" style="cursor:pointer">Replies that were not added to a task ('+c.unmatched.length+')</summary><div style="margin-top:6px">'+c.unmatched.map(x=>'<div class="hint" style="margin:0 0 4px">'+esc(fmtDT(ts(x.at)))+' · <b style="color:var(--ink)">'+esc(x.who||'')+'</b> · '+esc(x.task||'')+' — '+esc(x.note)+': “'+esc(x.body)+'”</div>').join('')+'</div></details>':'')+'</div>'; }
+function wireWaCard(v){ const card=$('#wa-card',v); if(!card||!DB.waCfg) return; const d=waDraft, err=$('#wa-err',card);
+  $$('[data-wam]',card).forEach(b=>b.onclick=()=>{ d.mode=b.dataset.wam; render(); });
+  $$('[data-watrm]',card).forEach(b=>b.onclick=()=>{ d.test.splice(+b.dataset.watrm,1); render(); });
+  if($('#wa-tpick',card)) personPicker($('#wa-tpick',card),{placeholder:'Search a person to add to the test',exclude:()=>d.test,onPick:id=>{ d.test.push(id); render(); }});
+  $('#wa-refresh',card).onclick=()=>{ DB.waCfg=undefined; loadWaCfg(); render(); };
+  $('#wa-save',card).onclick=async()=>{ err.textContent=''; const p={mode:d.mode,test_users:d.test}; ['tpl_new','tpl_reminder','tpl_overdue','tpl_done','lang'].forEach(k=>{ p[k]=$('#wa-'+k,card).value.trim(); });
+    try{ $('#wa-save',card).disabled=true; await rpc('wa_cfg_save',{p}); await loadWaState(true); DB.waCfg=undefined; await loadWaCfg(); toast(d.mode==='off'?'WhatsApp for tasks is off.':d.mode==='test'?'WhatsApp for tasks is on for the test people.':'WhatsApp for tasks is on for everyone.','ok'); render(); }
+    catch(e){ $('#wa-save',card).disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
+  $('#wa-test',card).onclick=async()=>{ err.textContent=''; try{ $('#wa-test',card).disabled=true; const tail=await rpc('wa_test_send'); toast('Test message queued to your number ending '+tail+'. It should reach WhatsApp within a minute; press Refresh to see the result.','ok'); setTimeout(()=>{ DB.waCfg=undefined; loadWaCfg(); },9000); }
+    catch(e){ err.textContent=(e.message||'').replace(/^.*?: /,''); } if(document.body.contains(card)&&$('#wa-test',card)) $('#wa-test',card).disabled=false; }; }
 function wirePeople(v){
   if(ME.owner&&DB.hoRule===undefined) loadHoRule();
+  if(ME.owner&&DB.waCfg===undefined) loadWaCfg();
+  if(ME.owner) wireWaCard(v);
   if($('#hov-add',v)) $('#hov-add',v).onclick=async()=>{ const err=$('#hov-err',v), b=$('#hov-add',v), code=$('#hov-code',v).value.trim(), name=$('#hov-name',v).value.trim(); err.textContent='';
     if(!code) return err.textContent='Enter the ERP code.'; if(name.length<2) return err.textContent='Enter the vendor name.';
     b.disabled=true; try{ await rpc('ho_vendor_save',{p_code:code,p_name:name}); DB.hoRule=undefined; await loadHoRule(); toast(name+' added to the direct work order list.','ok'); render(); }
