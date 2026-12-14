@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v178';
+const APP_VER='v179';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2078,10 +2078,8 @@ function chainCard(){
 /* v177 (146): HO "direct work order" vendors. For the people the rule applies to (Priti Jagdale, Vaishali Supsande) an HO work order
    takes a vendor from the list only, and an HO indent cannot be raised for a listed vendor. DB.hoRule = {applies, who, vendors} or false (146 not run). */
 let hoRuleBusy=false;
-function loadHoRule(force){ if(hoRuleBusy||(DB.hoRule!==undefined&&!force)) return Promise.resolve(); hoRuleBusy=true;
-  return rpc('ho_vendor_rule',{},true).then(r=>{ DB.hoRule={applies:!!(r&&r.applies),who:(r&&r.who)||'',vendors:(r&&Array.isArray(r.vendors))?r.vendors:[]}; },()=>{ DB.hoRule=false; })
-    .then(()=>{ hoRuleBusy=false; if((ROUTE.name==='new'||ROUTE.name==='people')&&!$('.veil')&&!typingInView()) render(); }); }
-const hoRuleOn=()=>!!(DB.hoRule&&DB.hoRule.applies);
+function loadHoRule(){ DB.hoRule=false; return Promise.resolve(); }      // v179 (149): the vendor rule was removed; nothing to load
+const hoRuleOn=()=>false;
 const hoVendorNorm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const hoVendorMatch=txt=>{ const t=hoVendorNorm(txt); if(!t||!DB.hoRule) return null; return DB.hoRule.vendors.find(v=>hoVendorNorm(v.name)===t||v.code.toLowerCase()===t)||null; };
 function hoVendorBox(){ const f=draft.f, L=(DB.hoRule&&DB.hoRule.vendors)||[];
@@ -2105,7 +2103,7 @@ function rightCol(){
     const can=ME.owner||(R||[]).indexOf(ME.id)>-1;
     if(DB.hoRule===undefined) loadHoRule();
     return '<div class="card pad"><h3>HO fixed flow · '+esc(k)+'</h3>'+
-      '<p class="hint" style="margin-top:5px">'+(formTab==='indent'?'Indent':'Work order')+' check → '+(formTab==='indent'?'PO':'WO')+' (purchase → Jatin Vora → Nishant Bhandari) → Payment Advice (→ Nishant Bhandari / Prachi Khara) → Payment Desk. You do not pick approvers here.</p>'+
+      '<p class="hint" style="margin-top:5px">'+(formTab==='indent'?'Indent':'Work order')+' check → '+(formTab==='indent'?'PO':'WO')+' (purchase → Harsh Mehta → Nishant Bhandari) → Payment Advice (→ Nishant Bhandari / Prachi Khara) → Payment Desk → '+(formTab==='indent'?'GRN':'SRN')+' (raisers → Payment Desk) → final approval by the Payment Desk. You do not pick approvers here.</p>'+
       (R&&R.length?'<div class="hint" style="margin-top:8px">Who can raise '+esc(k)+': <b>'+R.map(id=>esc(user(id).name)).join(', ')+'</b></div>':'')+
       (R&&R.length&&!can?'<div class="banner hold" style="margin-top:10px"><div><b>You are not one of the raisers for this kind.</b><div class="hint" style="color:var(--hold)">Pick another kind, or ask one of the people above to raise it.</div></div></div>':'')+
       (hoRuleOn()&&can?hoVendorBox():'')+'</div>';
@@ -4852,12 +4850,6 @@ function viewPeople(){
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Bulk set “Reports to”</h3><p class="hint" style="margin-top:5px">Upload a sheet with two columns — the <b>person</b> and their <b>manager</b> — each by employee code or name. Headers like “Employee”/“Name” and “Manager”/“Reports to” are detected automatically. This is what makes hierarchy-ordered tagging and teams work.</p><div id="p-mgrupload" style="margin-top:12px"></div><div id="p-mgrres" style="margin-top:10px"></div></div>':'')+
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Data departments (ALDS / CNG…)</h3><p class="hint" style="margin-top:5px">These decide what data each person sees. A person only sees their own department’s indents and PO/WO flows (gate pass stays open to everyone). Set a person’s department in their <b>Edit</b>, or in bulk below. ALDS is the default.</p><div class="row" style="flex-wrap:wrap;gap:7px;margin-top:12px">'+WALL_DEPTS().map(d=>'<span class="tag '+(d==='ALDS'?'t-wait':'t-hold')+'">'+esc(d)+'</span>').join('')+'</div><div class="row" style="gap:8px;margin-top:14px"><input id="un-new" type="text" placeholder="New department name" style="max-width:280px"><button class="btn sm" id="un-add">Create department</button></div></div>':'')+
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Bulk set department</h3><p class="hint" style="margin-top:5px">Move many people into a department at once. Paste their <b>emails</b> or <b>employee IDs</b> (or names), one per line — email or ID is safest when names repeat. Pick the department and apply.</p><div class="row" style="gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap"><label style="margin:0;font-weight:600">Department</label><select id="bd-dept" style="max-width:220px">'+WALL_DEPTS().map(d=>'<option '+(d==='CNG'?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><button class="btn primary sm" id="bd-go">Set department</button></div><textarea id="bd-list" rows="5" placeholder="one email / employee ID / name per line" style="margin-top:10px;width:100%"></textarea><div id="bd-res" style="margin-top:8px"></div></div>':'')+
-   (ME.owner&&DB.hoRule!==false?'<div class="card pad" id="hov-card" style="margin-top:16px"><h3>HO direct work order vendors</h3>'+
-     '<p class="hint" style="margin-top:5px">For <b>'+esc((DB.hoRule&&DB.hoRule.who)||'Priti Jagdale and Vaishali Supsande')+'</b> in HO flows: a work order can be raised only for these vendors, and no indent can be raised for them. Other raisers are not affected.</p>'+
-     (DB.hoRule?'<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px"><div><label for="hov-code" style="font-size:12px">ERP code</label><input id="hov-code" type="text" maxlength="12" placeholder="E0748" style="width:130px;text-transform:uppercase" autocomplete="off"></div><div style="flex:1;min-width:200px"><label for="hov-name" style="font-size:12px">Vendor name</label><input id="hov-name" type="text" maxlength="120" autocomplete="off"></div><button class="btn primary" id="hov-add">Add vendor</button></div><div id="hov-err" class="hint" style="color:var(--stop);margin-top:6px"></div>'+
-       '<div style="max-height:340px;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:10px"><table class="cards" style="margin:0"><thead><tr><th>Vendor</th><th>ERP code</th><th></th></tr></thead><tbody>'+
-       DB.hoRule.vendors.map(x=>'<tr><td><b>'+esc(x.name)+'</b></td><td class="num">'+esc(x.code)+'</td><td style="text-align:right"><button class="btn sm ghost" data-hovrm="'+esc(x.code)+'" style="color:var(--stop)">Remove</button></td></tr>').join('')+'</tbody></table></div><div class="hint" style="margin-top:6px">'+DB.hoRule.vendors.length+' vendors. Adding a code that is already there changes its name.</div>'
-       :'<p class="hint">Loading…</p>')+'</div>':'')+
    (ME.owner&&DB.waCfg!==false?waCardHTML():'')+
    '<div class="grid g2" style="margin-top:16px;align-items:start"><div class="card pad"><h3>Station master</h3><p class="hint" style="margin-top:5px">'+STATIONS.length+' stations loaded.'+(ME.admin?' Upload a replacement to refresh the list — the columns must stay ERP Code, Station Name, State.':'')+'</p>'+(ME.admin?'<div id="p-mast" style="margin-top:12px"></div>':'')+'</div>'+
    '<div class="card pad"><h3>Typed, not in the master</h3>'+(unlisted.length?'<p class="hint" style="margin-top:5px">Typed by requesters and not found in the station master. Worth adding.</p><ul style="margin:10px 0 0;padding-left:18px">'+unlisted.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul>':'<p class="hint" style="margin-top:5px">Nothing so far — every site used has matched the master.</p>')+
@@ -6931,14 +6923,25 @@ const flowPick={};
 const flowLive=f=>{ const L=f.steps.filter(s=>s.status==='pending'); if(L.length<2) return L[0];
   const p=flowPick[f.id]&&L.find(s=>s.id===flowPick[f.id]); if(p) return p;
   return L.find(s=>s.actors.indexOf(ME.id)>-1&&!s.infoRequested)||L.find(s=>s.actors.indexOf(ME.id)>-1)||L.find(s=>s.infoRequested)||L[0]; };
-const FLOW_PATH={pay:'Payment path',goods:'Goods path'};
+const FLOW_PATH={pay:'Payment path',goods:'Goods path',final:'Final approval'};
+// v179 (149): an HO file of the new route has GRN / SRN and a final approval after the Payment Desk
+const hoNew=f=>!!(f&&f.department==='HO'&&f.steps.some(x=>x.branch==='final'));
+const hoGoods=f=>f&&f.head==='WO'?'SRN':'GRN';
+const flowSettled=x=>x.status==='done'||x.status==='skipped';
+// why the final approval is still closed ('' when it is open or over)
+const flowFinalLock=f=>{ if(!hoNew(f)||f.status!=='running') return ''; const fin=f.steps.filter(x=>x.branch==='final'); if(!fin.length||fin.some(x=>x.status!=='waiting')) return '';
+  return 'Opens when every Payment Advice is paid and the '+hoGoods(f)+' is processed.'; };
+// who may say "No second Payment Advice": the people who raise the payment advice on this file, an admin, the owner
+const flowCanWaivePa=f=>!!(f&&f.department==='HO'&&f.status==='running'&&!f.held&&f.paGate&&f.paTerms&&(f.paCount||1)>1&&flowPaStarted(f)>=1&&flowPaStarted(f)<f.paCount
+  &&(ME.owner||ME.admin||f.steps.some(x=>x.action==='payment'&&x.actors.indexOf(ME.id)>-1)));
 // v158 (128): Payment Advice 1 is the path 'pay'; PA 2, 3 … are 'pay2', 'pay3' …
 const flowPaNo=b=>b==='pay'?1:(/^pay\d{1,2}$/.test(b||'')?+b.slice(3):0);
-const flowPathLabel=(b,f)=>{ const k=flowPaNo(b); return k?(f&&f.paCount>1?'Payment Advice '+k+' of '+f.paCount:(k>1?'Payment Advice '+k:FLOW_PATH.pay)):(FLOW_PATH[b]||b||''); };
+const flowPathLabel=(b,f)=>{ const k=flowPaNo(b); return k?(f&&f.paCount>1?'Payment Advice '+k+' of '+f.paCount:(k>1?'Payment Advice '+k:FLOW_PATH.pay)):(b==='goods'&&hoNew(f)?hoGoods(f):(FLOW_PATH[b]||b||'')); };
 const flowPaStarted=f=>f.steps.filter(x=>x.action==='payment'&&x.status==='done'&&(flowPaNo(x.branch)||!x.branch)).length;
 // the goods side of a new-rule file waits for the Payment Advice (always until the first is initiated; on Advance until all are paid)
 const flowGoodsLock=f=>{ if(!f.paGate||f.status!=='running') return ''; const g=f.steps.filter(x=>x.branch==='goods'); if(!g.length||g.some(x=>x.status!=='waiting')) return '';
   if(!f.steps.some(x=>x.action==='payment')) return '';
+  if(hoNew(f)) return f.steps.filter(x=>x.branch==='pay').every(flowSettled)?'':'Opens after the first payment is released by the Payment Desk.';
   if(!flowPaStarted(f)) return 'Opens when the first Payment Advice is initiated.';
   return f.paTerms==='advance'?'Advance payment: locked until '+(f.paCount>1?'all '+f.paCount+' Payment Advices are':'the payment is')+' fully paid.':''; };
 const flowIsMine=f=>{const s=flowLive(f); return !!(s&&s.actors.indexOf(ME.id)>-1)};
@@ -7222,8 +7225,9 @@ function viewFlowDetail(id){
     left+='<div class="card pad" id="fl-pabar" style="margin-bottom:12px;padding:10px 16px"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><b>Payment Advice</b>'+
       '<span class="tag '+(f.paTerms==='advance'?'t-hold':'t-ok')+'">'+(f.paTerms==='advance'?'Advance':'Credit')+'</span>'+
       '<span class="tag t-wait">'+(tot>1?'Multiple · '+started+' of '+tot+' initiated':'Single')+'</span>'+
-      ((ME.admin||ME.owner)&&f.status==='running'?'<button class="btn ghost sm" id="fl-pacount" style="margin-left:auto;padding:2px 9px">Correct the number</button>':'')+'</div>'+
-      '<div class="hint" style="margin-top:4px">'+(f.paTerms==='advance'?'SRN / GRN opens after '+(tot>1?'every Payment Advice is':'the payment is')+' fully paid.':'SRN / GRN runs alongside the payment. The file stays open until the payment is cleared.')+
+      (flowCanWaivePa(f)?'<button class="btn sm" id="fl-pawaive" style="margin-left:auto;padding:2px 9px">No second Payment Advice</button>':'')+
+      ((ME.admin||ME.owner)&&f.status==='running'?'<button class="btn ghost sm" id="fl-pacount" style="'+(flowCanWaivePa(f)?'':'margin-left:auto;')+'padding:2px 9px">Correct the number</button>':'')+'</div>'+
+      '<div class="hint" style="margin-top:4px">'+(hoNew(f)?hoGoods(f)+' opens after the first payment is released. The final approval opens when every Payment Advice is paid and the '+hoGoods(f)+' is processed.':f.paTerms==='advance'?'SRN / GRN opens after '+(tot>1?'every Payment Advice is':'the payment is')+' fully paid.':'SRN / GRN runs alongside the payment. The file stays open until the payment is cleared.')+
         (tot>1&&started<tot&&f.status==='running'?' The next one (Payment Advice '+(started+1)+') is open for the purchase team to initiate.':'')+'</div></div>'; }
   flowStageList(f).forEach(stage=>{
     const steps=f.steps.filter(s=>s.stage===stage);
@@ -7231,7 +7235,7 @@ function viewFlowDetail(id){
     const anyParked=steps.some(s=>s.status==='pending'&&s.infoRequested);   // with tagged people, not the approver
     const paths=[...new Set(steps.map(s=>s.branch).filter(Boolean))];
     left+='<div class="card" style="margin-bottom:12px'+(anyParked?';border-color:var(--hold)':anyLive?';border-color:var(--indigo)':'')+'"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line);gap:8px;flex-wrap:wrap"><h3>'+esc(stage)+'</h3>'+
-      paths.map(b=>'<span class="tag '+(flowPaNo(b)?'t-prog':'t-ok')+'" style="font-size:11px">'+esc(flowPathLabel(b,f))+'</span>').join('')+(paths.indexOf('goods')>-1&&flowGoodsLock(f)?'<span class="tag t-hold" style="font-size:11px" data-goodslock>🔒 '+esc(flowGoodsLock(f))+'</span>':'')+'</div>'+
+      paths.map(b=>'<span class="tag '+(flowPaNo(b)?'t-prog':'t-ok')+'" style="font-size:11px">'+esc(flowPathLabel(b,f))+'</span>').join('')+(paths.indexOf('goods')>-1&&flowGoodsLock(f)?'<span class="tag t-hold" style="font-size:11px" data-goodslock>🔒 '+esc(flowGoodsLock(f))+'</span>':'')+(paths.indexOf('final')>-1&&flowFinalLock(f)?'<span class="tag t-hold" style="font-size:11px" data-finallock>🔒 '+esc(flowFinalLock(f))+'</span>':'')+'</div>'+
       '<div style="padding:10px 16px">'+steps.map(s=>flowStepRow(f,s)).join('')+'</div></div>';
   });
   if(f.audit.length) left+='<div class="card" style="margin-bottom:12px"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line)"><h3>History</h3></div><div style="padding:10px 16px">'+
@@ -7341,6 +7345,13 @@ function wireFlowDetail(v){
   if($('#fl-del',v)) $('#fl-del',v).onclick=()=>flowCancelDialog(ROUTE.id);
   if($('#fl-nudge',v)) $('#fl-nudge',v).onclick=()=>nudgeDialog('flow',ROUTE.id);
   if($('#fl-hold',v)) $('#fl-hold',v).onclick=()=>flowRaiserHoldDialog(ROUTE.id);
+  if($('#fl-pawaive',v)) $('#fl-pawaive',v).onclick=()=>{ const f=DB.flows.find(x=>x.id===ROUTE.id); if(!f) return; const nx=flowPaStarted(f)+1;
+    modal({title:'No second Payment Advice?',
+      body:'<p style="margin-top:0">Payment Advice '+nx+' will <b>not</b> be raised on this file. The file then needs only the payment already raised, the '+esc(hoGoods(f))+' and the final approval.</p><p class="hint" style="margin:0">This is written to the trail. It cannot be done once Payment Advice '+nx+' has a document on it.</p><div id="pw-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
+      footer:'<button class="btn" data-x>Cancel</button><button class="btn primary" id="pw-go">Yes, no second one</button>',
+      onOpen:(mv,cl)=>{ $('#pw-go',mv).onclick=async()=>{ $('#pw-go',mv).disabled=true;
+        try{ await rpc('flow_pa_waive',{p_request:f.id}); await load(['flows','notif'],[f.id]); cl(); toast('Noted: no second Payment Advice on this file.','ok'); render(); }
+        catch(e){ $('#pw-go',mv).disabled=false; $('#pw-err',mv).textContent=(e.message||'').replace(/^.*?: /,''); } }; }}); };
   if($('#fl-pacount',v)) $('#fl-pacount',v).onclick=()=>{ const f=DB.flows.find(x=>x.id===ROUTE.id); if(!f) return; const started=flowPaStarted(f);
     modal({title:'Correct the number of Payment Advices',
       body:'<p class="hint" style="margin-top:0">Declared: <b>'+(f.paCount||1)+'</b>. Already initiated: <b>'+started+'</b>. The new number cannot be less than what is already initiated. The change is written to the trail.</p><label for="pc-n">Total number of Payment Advices</label><input id="pc-n" type="number" min="'+Math.max(1,started)+'" max="20" value="'+(f.paCount||1)+'"><div id="pc-err" class="hint" style="color:var(--stop);margin-top:8px"></div>',
@@ -7795,10 +7806,11 @@ function flowAct(stepId,kind){
   const paNew=!!(f&&f.paGate&&s.action==='payment'), paNo=flowPaNo(s.branch)||1;      // v158 (128): type and terms instead of full / partial
   if(paNew){
     body+=(paNo>1
-      ?'<div class="banner live" style="margin:8px 0"><div><b>Payment Advice '+paNo+' of '+(f.paCount||paNo)+'</b><div class="hint">'+(f.paTerms==='advance'?'Advance':'Credit')+' · it goes through its own approvals. The one after it opens when you submit this.</div></div></div>'
+      ?'<div class="banner live" style="margin:8px 0"><div><b>Payment Advice '+paNo+' of '+(f.paCount||paNo)+'</b><div class="hint">'+(f.paTerms==='advance'?'Advance':'Credit')+' · it goes through its own approvals.'+(paNo<(f.paCount||paNo)?' The one after it opens when you submit this.':'')+'</div></div></div>'
       :'<div class="grid g2" style="gap:12px;margin:8px 0"><div><label for="pa-type">Payment Advice type</label><select id="pa-type"><option value="">— choose —</option><option value="single">Single</option><option value="multiple">Multiple</option></select></div>'+
         '<div><label for="pa-terms">Payment terms</label><select id="pa-terms"><option value="">— choose —</option><option value="advance">Advance</option><option value="credit">Credit</option></select></div></div>'+
-        '<div id="pa-countbox" class="hide" style="margin-bottom:8px"><label for="pa-count">How many Payment Advices in total?</label><input id="pa-count" type="number" min="2" max="20" placeholder="2 to 20"><div class="hint">Exactly this many must be submitted. Each one has its own approvals, and they can run at the same time. This is the first.</div></div>'+
+        (hoNew(f)?'<div id="pa-countbox" class="hide" style="margin-bottom:8px"><input id="pa-count" type="hidden" value="2"><div class="banner" style="margin:0"><div><b>Two Payment Advices in total.</b><div class="hint">This is the first. The second can be raised while this one is being approved; each has its own approval and its own payment. If the second is not needed after all, press “No second Payment Advice” on the file.</div></div></div></div>'
+          :'<div id="pa-countbox" class="hide" style="margin-bottom:8px"><label for="pa-count">How many Payment Advices in total?</label><input id="pa-count" type="number" min="2" max="20" placeholder="2 to 20"><div class="hint">Exactly this many must be submitted. Each one has its own approvals, and they can run at the same time. This is the first.</div></div>')+
         '<div class="hint" id="pa-help" style="margin-bottom:8px"></div>')+
       '<div style="margin-top:10px"><label>Advice document</label><div id="fa-files"></div></div>';
   } else if(s.action==='payment'){
@@ -7835,7 +7847,7 @@ function flowAct(stepId,kind){
         advices.forEach((a,i)=>{ $('[data-pct="'+i+'"]',mv).oninput=e=>a.pct=e.target.value; a._list=a._list||[]; uploader($('#adv-f-'+i,mv),a._list,{mode:'support',single:true,label:'Advice '+(i+1)+' PDF'}); }); };
         paint(); }
       if($('#pa-type',mv)){ const upd=()=>{ $('#pa-countbox',mv).classList.toggle('hide',$('#pa-type',mv).value!=='multiple'); const t=$('#pa-terms',mv).value;
-          $('#pa-help',mv).textContent=t==='advance'?'Advance: SRN / GRN stays locked until the whole payment is completed.':t==='credit'?'Credit: SRN / GRN opens as soon as you submit this. The file stays open until the payment is cleared.':''; };
+          $('#pa-help',mv).textContent=hoNew(f)?(t?'On an HO file the '+hoGoods(f)+' opens after the first payment is released.':''):t==='advance'?'Advance: SRN / GRN stays locked until the whole payment is completed.':t==='credit'?'Credit: SRN / GRN opens as soon as you submit this. The file stays open until the payment is cleared.':''; };
         $('#pa-type',mv).onchange=upd; $('#pa-terms',mv).onchange=upd; }
       $$('#fp-mode button',mv).forEach(b=>b.onclick=()=>{payMode=b.dataset.m; $$('#fp-mode button',mv).forEach(x=>x.classList.toggle('on',x.dataset.m===payMode)); $('#fp-partial',mv).classList.toggle('hide',payMode!=='partial'); });
       if(cngGrn){
@@ -7924,7 +7936,7 @@ function flowAct(stepId,kind){
         if(s.needsDatetime){ dt=$('#fa-dt',mv).value; if(!dt) return err.textContent='Select the date & time.'; }
         if(s.action==='data'){ let miss=false; s.fieldsSpec.forEach((lbl,i)=>{const val=$('[data-df="'+i+'"]',mv).value.trim(); if(!val)miss=true; dataFields[lbl]=val;}); if(miss) return err.textContent='Fill all the fields.'; data=dataFields; }
         if(paNew){ data={};
-          if(paNo===1){ const ty=$('#pa-type',mv).value, tm=$('#pa-terms',mv).value, n=parseInt($('#pa-count',mv).value,10);
+          if(paNo===1){ const ty=$('#pa-type',mv).value, tm=$('#pa-terms',mv).value, n=hoNew(f)?2:parseInt($('#pa-count',mv).value,10);
             if(!ty) return err.textContent='Choose the Payment Advice type: Single or Multiple.'; if(!tm) return err.textContent='Choose the payment terms: Advance or Credit.';
             if(ty==='multiple'&&!(n>=2&&n<=20)) return err.textContent='Enter how many Payment Advices there will be in total (2 to 20).';
             data={pa_type:ty,pa_terms:tm}; if(ty==='multiple') data.pa_count=n; }
@@ -8153,7 +8165,7 @@ const REQ_ALDS_ACCT={'Retail':'Pritam Warade, Akash Meshram','Project':'Narendra
 const reqV2=r=>!!(r&&r.type==='requisition'&&r.f&&r.f.route==='v2');
 const reqStepKind=r=>(r&&r.chain[r.current]&&r.chain[r.current].kind)||'';
 const reqChainPick={};   // approvers being chosen at the raiser's step, kept across redraws
-const reqIsBoss=()=>!!(ME&&/^daksh\s+sanjay\s+pipada$/i.test(String(ME.name||'').trim().replace(/\s+/g,' ')));
+const reqIsBoss=()=>!!(ME&&/^(daksh\s+sanjay\s+pipada|pranay\s+subhash\s+tiple)$/i.test(String(ME.name||'').trim().replace(/\s+/g,' ')));
 const myFixed=()=>(DB.reqHier||[]).filter(h=>h.userId===ME.id);
 const fixedFor=w=>{ const k=String(w||'').trim().toLowerCase(); return k?myFixed().find(h=>h.work.toLowerCase()===k)||null:null; };
 /* rupees in words, Indian style: 1,25,000.50 → "Rupees One Lakh Twenty Five Thousand and Fifty Paise Only" */
