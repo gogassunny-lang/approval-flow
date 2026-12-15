@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v182';
+const APP_VER='v183';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -359,6 +359,7 @@ async function loadFlows(){
   // Flow sub-tables grow with every flow (steps × actors), so a single request
   // hits the API's 1000-row cap and newer flows come back with no actors — which
   // leaves their live step with no approver and no action button. Page through them.
+  const t0=Date.now();
   const [freq,fsteps,factors,ffiles,faudit]=await Promise.all([
     pageAll('flow_requests','created_at',false),
     pageAll('flow_steps','pos',true),
@@ -366,23 +367,25 @@ async function loadFlows(){
     pageAll('flow_files','created_at',true),
     pageAll('flow_audit','created_at',false)
   ]);
-  DB.flows=buildFlows(freq,fsteps,factors,ffiles,faudit);
+  DB.flows=buildFlows(freq,fsteps,factors,ffiles,faudit); flowsSyncAt=t0;
 }
+let flowsSyncAt=0;   // v183: when the whole flow list was last brought up to date (a small load of one file does not count)
 /* re-fetch just these flows (a live change or your own action on one flow) and
    swap them into the list, instead of re-downloading every flow */
 /* v132: after a sleep / reconnect, fetch only the flows that changed since the last load
    (anything with a newer audit row or created since), instead of every flow again */
 async function loadFlowsChanged(){
-  const since=new Date(Math.max(0,lastLoadAt-60000)).toISOString();
+  const t0=Date.now(), since=new Date(Math.max(0,(flowsSyncAt||lastLoadAt)-60000)).toISOString();
   const [a,b]=await Promise.all([
     SB.from('flow_audit').select('request_id').gte('created_at',since).limit(1000),
     SB.from('flow_requests').select('id').gte('created_at',since).limit(1000)
   ]);
   if(a.error||b.error) return loadFlows();
   const ids=[...new Set((a.data||[]).map(x=>x.request_id).concat((b.data||[]).map(x=>x.id)))];
-  if(!ids.length) return;
+  if(!ids.length){ flowsSyncAt=t0; return; }
   if(ids.length>40) return loadFlows();      // a lot changed: one full load is cheaper than many small ones
   for(let i=0;i<ids.length;i+=8) await loadFlowsSome(ids.slice(i,i+8));
+  flowsSyncAt=t0;
 }
 async function loadFlowsSome(ids){
   const r=await Promise.all([
@@ -440,11 +443,39 @@ function flushReload(){
 /* v132: coming back after a sleep / reconnect — flows: only what changed; legacy/gate/notif: their normal (small) slices */
 let catchUpT=null;
 function catchUp(){
-  if(!ME||document.hidden) return;
+  if(!ME) return;
+  if(document.hidden){ catchUp._due=true; return; }      // v183: the line came back while the screen was off — do it when the person returns
+  catchUp._due=false;
   clearTimeout(catchUpT);
   catchUpT=setTimeout(async()=>{ if($('.veil')||$('#busy')){ catchUp(); return; }
     try{ await Promise.all([load(['legacy','gate','notif','wtasks','meet','flows'],'changed'), loadFun()]); render(); paintNav(); paintPin(); }catch(e){ fail(e); } },500);
 }
+/* v183 (153): ask the server what is waiting on me right now and fetch only the files that changed. This does not
+   depend on the live line: it runs when the person comes back to SETU, opens Waiting on me / the dashboard, when
+   the line reconnects, and every 3 minutes while the page is in front. One small call; nothing while hidden. */
+let deskSeen=null, deskAt=0, deskBusy=false;
+async function deskCheck(force){
+  if(!ME||!ME.name||document.hidden||deskBusy||DB.deskOK===false||DB.flowsPartial||navigator.onLine===false) return;
+  if(!force&&Date.now()-deskAt<20000) return;
+  deskBusy=true; deskAt=Date.now(); window.__deskCalls=(window.__deskCalls||0)+1;
+  try{
+    const x=await SB.rpc('desk_now'); if(x.error){ if(/PGRST202|42883|could not find|does not exist/i.test((x.error.code||'')+' '+(x.error.message||''))) DB.deskOK=false; return; }
+    const d=x.data||{}, cur={f:{},l:{},g:String(d.gate||''),n:String(d.notif||'')};
+    (d.flows||[]).forEach(y=>cur.f[y.id]=y.s); (d.legacy||[]).forEach(y=>cur.l[y.id]=y.s);
+    const prev=deskSeen; deskSeen=cur;
+    const diff=(now,was,have)=>{ const out=[]; Object.keys(now).forEach(id=>{ if(was?was[id]!==now[id]:!have(id)) out.push(id); }); if(was) Object.keys(was).forEach(id=>{ if(!(id in now)) out.push(id); }); return out; };
+    const fids=diff(cur.f,prev&&prev.f,id=>DB.flows.some(f=>f.id===id)), lids=diff(cur.l,prev&&prev.l,id=>DB.requests.some(r=>r.id===id));
+    if(fids.length){ fids.forEach(id=>pendingFlowIds.add(id)); reloadSoon(['flows'],true); }
+    if(lids.length){ lids.forEach(id=>pendingLegacyIds.add(id)); reloadSoon(['legacy'],false,true); }
+    if(prev&&prev.g!==cur.g) reloadSoon(['gate']);
+    if(prev&&prev.n!==cur.n) reloadSoon(['notif']);
+    if(fids.length||lids.length){ clearTimeout(reloadT); reloadT=setTimeout(flushReload,150); }
+  }catch(_){ } finally{ deskBusy=false; }
+}
+setInterval(()=>deskCheck(false),3*60*1000);
+window.addEventListener('focus',()=>deskCheck(false));
+window.addEventListener('pageshow',()=>deskCheck(false));
+window.median_app_resumed=window.gonative_app_resumed=()=>{ deskCheck(true); if(catchUp._due) catchUp(); };   // the Android app tells the page when it is opened again
 /* v137: someone is typing in a box on the page (e.g. searching a person) — a live redraw would wipe it */
 const typingInView=()=>{ const a=document.activeElement, v=document.getElementById('view'); return !!(a&&v&&v.contains(a)&&/^(INPUT|TEXTAREA)$/.test(a.tagName)&&a.value); };
 /* redraw without any download (a live event that carried its own data) */
@@ -1163,6 +1194,7 @@ async function bootRest(){
     catch(e){ await new Promise(r=>setTimeout(r,4000)); }
   }
   DB.flowsPartial=false; clearInterval(bootIv); lastLoadAt=Date.now();
+  deskSeen=null; deskCheck(true);      // v183: the starting picture of this person's desk
   loadMeetings().catch(()=>{}).then(()=>{ if(ROUTE.name==='meetings'&&!typingInView()) render(); });
   if(!GATE_ONLY()) loadAllotOk().then(()=>{ if(allotOkRows().length&&(ROUTE.name==='dash'||ROUTE.name==='allotok')&&!$('.veil')&&!typingInView()) render(); });   // 142: one small call — is anything waiting for this person's approval?
   paintNav(); if(!$('.veil')&&!typingInView()) render(); else { const b=document.getElementById('boot-bar'); if(b) b.remove(); }
@@ -1173,7 +1205,7 @@ function bootStamp(allMs){ const cr=document.querySelector('.side-foot .credit')
 async function enter(session){
   if(session&&session.user&&session.user.email) AUTH_EMAIL=session.user.email;
   DB.views=null; DB.viewsOff=false; afView='';
-  DB.flowsPartial=false; clearInterval(bootIv); bootMs=0;
+  DB.flowsPartial=false; clearInterval(bootIv); bootMs=0; deskSeen=null; deskAt=0; flowsSyncAt=0;
   showSplash('Signing you in…');
   try{
     ME={id:session.user.id};
@@ -1216,6 +1248,7 @@ async function enter(session){
     if(pubTag){ const id=decodeURIComponent(pubTag); setTimeout(()=>{ if(canUseGaruda()) cngTagPanel(id); else garPublicView(id); },500); }
     Promise.resolve(SB.rpc('record_login')).catch(()=>{});                             // stamp the login once the app is visible (builder isn't a real Promise)
     if(!gateScopeOnly()) load(['gate']).then(()=>reloadSoon(['gate'])).catch(()=>{});   // stream gate passes in behind the first screen
+    if(!DB.flowsPartial){ deskSeen=null; deskCheck(true); }      // v183
     if(DB.flowsPartial) bootRest();
     else if(!GATE_ONLY()) loadAllotOk().then(()=>{ if(allotOkRows().length&&ROUTE.name==='dash'&&!$('.veil')&&!typingInView()) render(); });   // 142
     bootStamp();
@@ -1623,7 +1656,7 @@ function subscribe(){
     .subscribe(status=>{
       // if the live connection dropped (phone asleep, network blip) we may have missed
       // changes — catch up once when it reconnects, instead of on every app switch
-      if(status==='SUBSCRIBED'){ if(subscribe._gap){ subscribe._gap=false; catchUp(); } }
+      if(status==='SUBSCRIBED'){ if(subscribe._gap){ subscribe._gap=false; catchUp(); } deskCheck(true); }
       else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){ subscribe._gap=true; }
     });
   /* on the web, ask once for browser notifications so a background tab can still be tapped on the shoulder */
@@ -1858,6 +1891,7 @@ const go=(r,replace)=>{
   try{ const url=location.pathname+location.search+routeHash(r);
     if(replace||!history.state) history.replaceState(r,'',url); else if(routeHash(history.state)!==routeHash(r)) history.pushState(r,'',url) }catch(e){}
   paintNav();paintPin();render();window.scrollTo(0,0);
+  if(r&&(r.name==='queue'||r.name==='dash'||r.name==='stuck')) deskCheck(false);      // v183
 };
 window.addEventListener('popstate',e=>{
   if(skipPop){ skipPop=false; return }              // a dialog closed itself and rewound its own entry
@@ -8056,7 +8090,7 @@ function flowAct(stepId,kind){
    Boot
    ============================================================ */
 window.addEventListener('offline',()=>{if(!$('#off')){const d=document.createElement('div');d.id='off';d.className='offline';d.textContent='You are offline — changes cannot be saved until the connection is back.';document.body.appendChild(d)}});
-window.addEventListener('online',()=>{const d=$('#off');if(d)d.remove();if(ME) catchUp();});
+window.addEventListener('online',()=>{const d=$('#off');if(d)d.remove();if(ME){ catchUp(); deskCheck(true); }});
 /* When the app returns to the foreground: apply anything that arrived while it was
    in the background. It no longer re-downloads everything on every app switch (that
    was a big share of the data transfer) — only if the live connection dropped (the
@@ -8067,7 +8101,8 @@ document.addEventListener('visibilitychange',()=>{
   if(!ME) return;
   const away=hiddenAt?Date.now()-hiddenAt:0; hiddenAt=0;
   if(away>60*60000) pendingParts.add('people');
-  if(away>10*60000&&navigator.onLine){ catchUp(); return; }
+  if((away>10*60000||catchUp._due)&&navigator.onLine){ catchUp(); deskCheck(true); return; }
+  deskCheck(away>30000);      // v183: back in front — ask the server what is waiting on me
   if(pendingParts.size&&navigator.onLine){ clearTimeout(reloadT); reloadT=setTimeout(flushReload,300); }
   else if(renderSoon._due){ renderSoon._due=false; renderSoon(); }
 });
