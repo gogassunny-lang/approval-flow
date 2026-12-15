@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v179';
+const APP_VER='v180';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2103,7 +2103,7 @@ function rightCol(){
     const can=ME.owner||(R||[]).indexOf(ME.id)>-1;
     if(DB.hoRule===undefined) loadHoRule();
     return '<div class="card pad"><h3>HO fixed flow · '+esc(k)+'</h3>'+
-      '<p class="hint" style="margin-top:5px">'+(formTab==='indent'?'Indent':'Work order')+' check → '+(formTab==='indent'?'PO':'WO')+' (purchase → Harsh Mehta → Nishant Bhandari) → Payment Advice (→ Nishant Bhandari / Prachi Khara) → Payment Desk → '+(formTab==='indent'?'GRN':'SRN')+' (raisers → Payment Desk) → final approval by the Payment Desk. You do not pick approvers here.</p>'+
+      '<p class="hint" style="margin-top:5px">'+(formTab==='indent'?'Indent check → PO (purchase → Harsh Mehta → Nishant Bhandari)':'Work order check')+' → Payment Advice (→ Nishant Bhandari / Prachi Khara) → Payment Desk → '+(formTab==='indent'?'GRN':'SRN')+' (raisers → Payment Desk) → final approval by the Payment Desk. You do not pick approvers here.</p>'+
       (R&&R.length?'<div class="hint" style="margin-top:8px">Who can raise '+esc(k)+': <b>'+R.map(id=>esc(user(id).name)).join(', ')+'</b></div>':'')+
       (R&&R.length&&!can?'<div class="banner hold" style="margin-top:10px"><div><b>You are not one of the raisers for this kind.</b><div class="hint" style="color:var(--hold)">Pick another kind, or ask one of the people above to raise it.</div></div></div>':'')+
       (hoRuleOn()&&can?hoVendorBox():'')+'</div>';
