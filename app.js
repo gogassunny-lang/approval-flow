@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v180';
+const APP_VER='v181';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -994,10 +994,21 @@ async function openViewer(f){
       $('#zi',zone).onclick=async()=>{scale=Math.min(3,scale+.25);await draw()};
       $('#zo',zone).onclick=async()=>{scale=Math.max(.5,scale-.25);await draw()};
     } else if(k==='xls'){
-      const wb=XLSX.read(await blob.arrayBuffer(),{type:'array'}); body.innerHTML='';
-      wb.SheetNames.slice(0,6).forEach(n=>{const d=document.createElement('div');d.className='sheet';
-        d.innerHTML='<h3 style="margin-bottom:10px">'+esc(n)+'</h3>'+safeHTML(XLSX.utils.sheet_to_html(wb.Sheets[n]));body.appendChild(d)});
-      foot.textContent=wb.SheetNames.length+' sheet(s) · viewing only';
+      // v181: a sheet that holds only a pasted picture (a payment screenshot) has no cells — show the pictures, never fail
+      const buf=await blob.arrayBuffer(); let wb;
+      try{ wb=XLSX.read(buf,{type:'array',bookFiles:true}); }catch(e1){ wb=XLSX.read(buf,{type:'array',bookFiles:true,bookSheets:true}); }
+      body.innerHTML=''; let shown=0;
+      (wb.SheetNames||[]).slice(0,6).forEach(n=>{ const ws=wb.Sheets&&wb.Sheets[n]; if(!ws||!ws['!ref']) return;
+        let h=''; try{ h=safeHTML(XLSX.utils.sheet_to_html(ws)); }catch(e2){ return; }
+        const t=document.createElement('template'); t.innerHTML=h; if(![...t.content.querySelectorAll('td,th')].some(c=>(c.textContent||'').trim())) return;
+        const d=document.createElement('div');d.className='sheet'; d.innerHTML='<h3 style="margin-bottom:10px">'+esc(n)+'</h3>'+h; body.appendChild(d); shown++; });
+      const PM={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',bmp:'image/bmp'};
+      const pics=(wb.keys||[]).filter(q=>/^xl\/media\//i.test(q)&&PM[extOf(q)]&&wb.files&&wb.files[q]&&wb.files[q].content).slice(0,20);
+      pics.forEach((q,i)=>{ const d=document.createElement('div'); d.className='sheet'; const im=document.createElement('img');
+        im.src=URL.createObjectURL(new Blob([wb.files[q].content],{type:PM[extOf(q)]})); im.alt='Picture '+(i+1); im.style.cssText='max-width:100%;border-radius:8px';
+        d.innerHTML='<h3 style="margin-bottom:10px">Picture '+(i+1)+(pics.length>1?' of '+pics.length:'')+'</h3>'; d.appendChild(im); body.appendChild(d); });
+      if(!shown&&!pics.length) body.innerHTML='<div class="sheet"><b>This sheet is empty.</b><div class="hint">Nothing is typed in it and no picture is placed in it. Use Download to open it in Excel.</div></div>';
+      foot.textContent=(wb.SheetNames||[]).length+' sheet(s)'+(pics.length?' · '+pics.length+' picture'+(pics.length>1?'s':''):'')+' · viewing only';
     } else if(k==='img'){
       const url=URL.createObjectURL(blob);
       body.innerHTML='<img src="'+url+'" alt="'+esc(f.name)+'" style="max-width:100%;max-height:80vh;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.35)">';
