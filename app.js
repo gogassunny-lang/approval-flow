@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v181';
+const APP_VER='v182';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -533,7 +533,7 @@ const myStuck=()=>DB.requests.filter(needsMyInfo);
 // item 8 (legacy): requests I parked by asking someone — off my "Waiting on me", shown here until they reply
 const legacyAwaiting=()=>DB.requests.filter(r=>r.status==='Info Requested'&&r.chain[r.infoStep]&&r.chain[r.infoStep].userId===ME.id&&!needsMyInfo(r));
 function legacyAwaitingSection(){
-  const list=legacyAwaiting(); if(!list.length) return '';
+  const list=legacyAwaiting().filter(waitOkReq); if(!list.length) return '';
   return '<div class="card" style="margin-top:16px"><div class="row" style="padding:14px 18px;border-bottom:1px solid var(--line)"><h3>Awaiting reply — you asked someone</h3><span class="tag t-wait" style="margin-left:auto">'+list.length+'</span></div><table class="cards"><tbody>'+
     list.map(r=>{ const tg=infoTargets(r), pend=tg.filter(id=>!(r.infoReplies||[]).some(e=>(e.user_id||e.userId)===id)),
         who=tg.length?(pend.length?pend:tg).map(id=>user(id).name).join(', '):user(r.requesterId).name;
@@ -1895,7 +1895,7 @@ function renderRoute(v){
     case 'dash': v.innerHTML=viewDash(); wireDash(v); break;
     case 'inbox': v.innerHTML=viewInbox(); wireInbox(v); break;
     case 'new': v.innerHTML=viewNew(); wireNew(v); break;
-    case 'queue': v.innerHTML=viewList(myQueue(),'Waiting on me','Requests that cannot move until you act.','Nothing is waiting on you','Requests land here the moment the person before you signs off.',(flowMyTurn().length+legacyAwaiting().length+flowAwaitingReply().length)>0)+flowSection('turn')+legacyAwaitingSection()+flowSection('awaiting'); wireList(v); wireFlowRows(v); break;
+    case 'queue': v.innerHTML=viewQueue(); wireList(v); wireFlowRows(v); { const wd=$('#wait-dept',v); if(wd) wd.onchange=()=>{ waitDept=wd.value; try{ localStorage.setItem('setu-waitdept-'+ME.id,waitDept); }catch(_){} render(); }; } break;
     case 'tasks': v.innerHTML=viewTasks(); wireList(v); wireTasks(v); break;
     case 'task': if(typingInView()&&$('#task-root',v)&&$('#task-root',v).dataset.id===ROUTE.id) break; v.innerHTML=viewTask(ROUTE.id); wireTask(v); break;
     case 'meetings': v.innerHTML=viewMeetings(); wireMeetings(v); break;
@@ -2105,6 +2105,7 @@ const hoVendorNote=m=>m?'<div class="banner hold" style="margin:0"><div><b>'+esc
   :'<div class="hint">An indent cannot be raised for a vendor on the direct work order list. Names from that list show as you type.</div>';
 /* the right column: the approver chain for a normal request, or — for an ALDS
    PO/WO flow — a note explaining the fixed hierarchy (no chain to build). */
+const WO_KINDS=['Operational','Non-operational'];
 function rightCol(){
   if(draft.f.department==='HO'){
     const k=draft.f.division;
@@ -2129,6 +2130,17 @@ function rightCol(){
         '<div class="hint" style="margin-top:10px">When you send it, the whole chain is built automatically and step 1 is signed with your daily PIN. Each approver can Approve or Hold; a Hold pauses it in place until it is resumed.</div></div>';
     }
     const hd=formTab==='indent'?'ALDS PO':'ALDS WO', div=flowDivOf(draft.f.division);
+    if(formTab!=='indent'){      // v182 (152): the people on the split route choose Operational / Non-operational
+      if(DB.woSplitFor!==ME.id){ DB.woSplitFor=ME.id; DB.woSplit=undefined; }
+      if(DB.woSplit===undefined){ DB.woSplit=null; rpc('alds_wo_split_me',{}).then(x=>{ DB.woSplit=!!x; if(ROUTE.name==='new') render(); }).catch(()=>{ DB.woSplit=false; }); }
+      if(DB.woSplit){ const k=WO_KINDS.indexOf(draft.f.wo_kind)>-1?draft.f.wo_kind:'', a=k==='Non-operational'?'A P Murthy → Prachi Khara':'Prachi Khara → A P Murthy';
+        return '<div class="card pad"><h3>Fixed approval flow</h3>'+
+          '<label style="margin-top:10px">Kind of work order <span style="color:var(--stop)">*</span></label>'+
+          '<div class="seg" id="wo-kind">'+WO_KINDS.map(x=>'<button type="button" data-wk="'+x+'" class="'+(k===x?'on':'')+'">'+x+'</button>').join('')+'</div>'+
+          (k?'<p class="hint" style="margin-top:10px"><b>'+k+'</b> work order: '+a+' → Jinesh Khara → Anand Chandak → Jai Singhal. Then the payment advice ('+a+' → Jai Singhal → Nishant Bhandari), submit to accounts, and the SRN (Jai Singhal → Narendra Meshram). You do not pick approvers here.</p>'
+            :'<div class="banner hold" style="margin-top:10px"><div><b>Choose Operational or Non-operational.</b><div class="hint" style="color:var(--hold)">It decides who approves this work order first.</div></div></div>')+
+          '<div class="hint" style="margin-top:10px">When you send it, the whole chain is built automatically and step 1 is signed with your daily PIN.</div></div>'; }
+    }
     return '<div class="card pad"><h3>Fixed approval flow</h3>'+
       '<p class="hint" style="margin-top:5px">This is an <b>'+esc(hd)+'</b> request in the <b>'+esc(div)+'</b> division, so it follows the company\'s fixed '+esc(hd)+' hierarchy. You do not pick approvers here.</p>'+
       '<div class="hint" style="margin-top:10px">When you send it, the whole chain is built automatically and step 1 is signed with your daily PIN. Everyone can watch its progress; each person acts only at their own point.</div></div>';
@@ -2241,6 +2253,7 @@ function wireNew(v){
       : 'Loaded your ALDS hierarchy — edit if this one differs.', missing.length?'':'ok');
   };
   // Department → Division cascade
+  $$('#wo-kind [data-wk]',v).forEach(b=>b.onclick=()=>{ f.wo_kind=b.dataset.wk; render(); });
   const hv=$('#ho-vendor',v); if(hv) hv.onchange=()=>{ f.vendor_code=hv.value; const x=(DB.hoRule.vendors||[]).find(z=>z.code===hv.value); f.vendor_listed=x?x.name:''; };
   const ho=$('#ho-vother',v); if(ho) ho.oninput=()=>{ f.vendor_other=ho.value; const n=$('#ho-vnote',v); if(n) n.innerHTML=hoVendorNote(hoVendorMatch(ho.value)); };
   const odept=$('#o-dept',body), odiv=$('#o-div',body);
@@ -2320,6 +2333,7 @@ async function flowRaiseSubmit(note){
   if(cng&&CNG_SUBS.indexOf(div)<0) return note.textContent='Choose the CNG sub-division: Logistics, Operations, Maintenance, Project or Electrical.';
   if(t==='indent'){ if(!f.indentNo) return note.textContent='Indent number is needed.'; }
   else { if(!f.orderNo) return note.textContent='Work order number is needed.'; }
+  if(!cng&&!ho&&t!=='indent'&&DB.woSplit){ if(WO_KINDS.indexOf(f.wo_kind)<0) return note.textContent='Choose whether this work order is Operational or Non-operational.'; } else delete f.wo_kind;   // the server checks this too
   if(!draft.files.length) return note.textContent='Attach the ERP document before sending.';
   if(ho&&hoRuleOn()){      // 146: the server checks this too
     if(t==='indent'){ const m=hoVendorMatch(f.vendor_other); delete f.vendor_code; delete f.vendor_listed;
@@ -2359,6 +2373,31 @@ function rowsHTML(list){
    list.map(r=>'<tr data-r="'+r.id+'"><td><b>'+esc(docTitle(r))+'</b> <span class="tag t-wait" style="font-size:10.5px">Custom chain</span><div class="hint">'+esc(r.ref)+' · '+esc(user(r.requesterId).name)+'</div></td><td class="hint meta">'+esc(typeLabel(r))+'</td>'+
    '<td class="num meta">'+(r.type==='workorder'?money(r.f.amountPost):'—')+'</td><td class="hint num meta">'+esc(fmtD(r.createdAt))+'</td><td class="meta">'+tagFor(r)+'</td><td class="hint pos">'+esc(stepLabel(r))+'</td></tr>').join('')+'</tbody></table>';
 }
+/* v182: Waiting on me — a department pick (All / ALDS / CNG / PCD / HO). An indent / work order belongs to its own
+   department; a requisition to the department written on it, else the home department of the person who raised it. */
+const WAIT_DEPTS=['ALDS','CNG','PCD','HO'];
+let waitDept='', waitDeptOn=false, waitDeptFor=null;
+const waitDeptNorm=d=>{ d=String(d||'').trim().toUpperCase(); return d; };
+const waitDeptOfReq=r=>{ const f=(r&&r.f)||{}; let d='';
+  if(r.type==='requisition') d=f.department||f.unit||'';
+  else d=f.department||(['O&M','Project','Retail'].indexOf(f.category)>-1?'ALDS':'');
+  if(!d){ const u=user(r.requesterId); d=(u&&u.unit)||'ALDS'; } return waitDeptNorm(d); };
+const waitDeptOfFlow=f=>waitDeptNorm((f&&f.department)||'ALDS');
+const waitOkReq=r=>!waitDeptOn||!waitDept||waitDeptOfReq(r)===waitDept;
+const waitOkFlow=f=>!waitDeptOn||!waitDept||waitDeptOfFlow(f)===waitDept;
+function viewQueue(){
+  if(waitDeptFor!==ME.id){ waitDeptFor=ME.id; waitDept=''; try{ const x=localStorage.getItem('setu-waitdept-'+ME.id)||''; if(WAIT_DEPTS.indexOf(x)>-1) waitDept=x; }catch(_){} }
+  const L=myQueue().concat(legacyAwaiting()), F=flowMyTurn().concat(flowAwaitingReply()), total=L.length+F.length;
+  const cnt=d=>L.filter(r=>waitDeptOfReq(r)===d).length+F.filter(f=>waitDeptOfFlow(f)===d).length;
+  if(!total){ return viewList([],'Waiting on me','Requests that cannot move until you act.','Nothing is waiting on you','Requests land here the moment the person before you signs off.',false); }
+  const bar='<div class="card pad" style="margin-bottom:14px"><div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><label for="wait-dept" style="margin:0">Department</label>'+
+    '<select id="wait-dept" style="width:auto;min-width:190px"><option value="">All departments ('+total+')</option>'+WAIT_DEPTS.map(d=>'<option value="'+d+'" '+(waitDept===d?'selected':'')+'>'+d+' ('+cnt(d)+')</option>').join('')+'</select>'+
+    '<span class="hint">Shows only that department’s indents, work orders and requisitions.</span></div></div>';
+  waitDeptOn=true; let html='';
+  try{ const q=myQueue().filter(waitOkReq), rest=flowMyTurn().filter(waitOkFlow).length+legacyAwaiting().filter(waitOkReq).length+flowAwaitingReply().filter(waitOkFlow).length;
+    html=viewList(q,'Waiting on me','Requests that cannot move until you act.','Nothing from '+(waitDept||'any department')+' is waiting on you','Choose another department, or All departments, to see the rest.',rest>0)+flowSection('turn')+legacyAwaitingSection()+flowSection('awaiting');
+  } finally { waitDeptOn=false; }
+  return bar+html; }
 function viewList(list,t,s,et,es,hideEmpty){ head(t,s);
   // hideEmpty: the page has ALDS flow items below, so an "empty" message here would be misleading
   if(!list.length) return hideEmpty?'':'<div class="card"><div class="empty"><h3>'+esc(et)+'</h3><p class="hint">'+esc(es)+'</p></div></div>';
@@ -6925,7 +6964,7 @@ function wireGpReport(v){
    ALDS PO / WO fixed flows (Stage 2 UI)
    ============================================================ */
 const flowHeadLabel=h=>h==='PO'?'ALDS PO (Indent)':h==='WO'?'ALDS WO (Work order)':h==='CNG'?'CNG (Indent)':h;
-const flowHeadLabelF=f=>f&&f.department==='HO'?(f.head==='PO'?'HO PO (Indent)':'HO WO (Work order)'):flowHeadLabel(f&&f.head);
+const flowHeadLabelF=f=>f&&f.department==='HO'?(f.head==='PO'?'HO PO (Indent)':'HO WO (Work order)'):flowHeadLabel(f&&f.head)+(f&&f.head==='WO'&&f.fields&&f.fields.wo_kind?' · '+f.fields.wo_kind:'');   // v182: Operational / Non-operational
 // 106: after Vendor Process a new PO/WO runs on two paths at once (payment + goods), so a file
 // can have two live steps. flowLives = all of them; flowLive = the one that matters to ME
 // (the one I picked on the file page, else one that is with me, else the first).
@@ -7008,9 +7047,9 @@ let flowFilter={turn:{req:'',q:'',stage:''},mine:{req:'',q:'',stage:''},all:{req
 const STAGE_ORDER=['Indent','Purchase','Vendor Process','Payment Advice','Advice Submit','Vendor Confirm','SRN','GRN'];
 function flowSection(ctx){
   let list;
-  if(ctx==='turn') list=flowMyTurn();
+  if(ctx==='turn') list=flowMyTurn().filter(waitOkFlow);
   else if(ctx==='tagged') list=flowTagged();
-  else if(ctx==='awaiting') list=flowAwaitingReply();
+  else if(ctx==='awaiting') list=flowAwaitingReply().filter(waitOkFlow);
   else if(ctx==='mine') list=flowMine();
   else if(ctx==='running') list=SETU_FLOWS().filter(f=>f.status==='running');
   else if(ctx==='completed') list=SETU_FLOWS().filter(f=>f.status==='completed');
