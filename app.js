@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v187';
+const APP_VER='v188';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -248,7 +248,7 @@ async function loadPeople(){
   DB.profReqs=opt(8).map(q=>({id:q.id,userId:q.user_id,field:q.field,oldValue:q.old_value||'',newValue:q.new_value||'',reason:q.reason||'',status:q.status,decidedName:q.decided_name||'',note:q.note||'',createdAt:ts(q.created_at)}));
   DB.hierSug=opt(9).map(g=>({id:g.id,personId:g.person_id,seniorId:g.senior_id,byUser:g.by_user,status:g.status,createdAt:ts(g.created_at)}));
   DB.org=opt(10)[0]||{hier_compulsory:false}; DB.orgReady=!!(r[10]&&!r[10].error); DB.aiReady=DB.orgReady&&typeof DB.org.ai_enabled==='boolean'; DB.numReady=!!(r[11]&&!r[11].error);
-  DB.users=prof.map(p=>({id:p.id,name:p.name,email:p.email,empId:p.emp_id||'',role:p.role||'',phone:p.phone||'',photo:p.photo||'',location:p.location||'',handles:p.handles||'',hierFinal:!!p.hier_final,noSenior:!!p.no_senior,aiOn:!!p.ai_on,canRecord:!!p.can_record,voiceTask:!!p.voice_task,joinedOn:p.joined_on||'',division:p.division||'',dept:p.dept||'',assistsId:p.assists_id||null,
+  DB.users=prof.map(p=>({id:p.id,name:p.name,email:p.email,empId:p.emp_id||'',role:p.role||'',phone:p.phone||'',photo:p.photo||'',location:p.location||'',handles:p.handles||'',hierFinal:!!p.hier_final,noSenior:!!p.no_senior,aiOn:!!p.ai_on,canRecord:!!p.can_record,voiceTask:!!p.voice_task,bepAccess:!!p.bep_access,joinedOn:p.joined_on||'',division:p.division||'',dept:p.dept||'',assistsId:p.assists_id||null,
     admin:p.is_admin,owner:!!p.is_owner,manager:p.is_manager,seeAll:p.see_all,gateman:!!p.gateman,gateOnly:!!p.gate_only,hrHead:!!p.hr_head,active:p.active,mustChange:!!p.must_change_password,pages:Array.isArray(p.pages)?p.pages:null,
     canCreateUsers:!!p.can_create_users,canManageUsers:!!p.can_manage_users,unit:p.unit||'',deptsVisible:Array.isArray(p.depts_visible)?p.depts_visible:[],garudaAccess:!!p.garuda_access,garudaStore:!!p.garuda_store,garudaSite:!!p.garuda_site,cngPo:!!p.cng_po,cngIndent:!!p.cng_indent,canReq:p.can_requisition!==false,garudaPages:Array.isArray(p.garuda_pages)?p.garuda_pages:null,reqAccounts:!!p.req_accounts,
     managerId:p.manager_id,managerConfirmed:p.manager_confirmed,pinDate:p.pin_date,
@@ -1283,7 +1283,7 @@ function pendingPopup(){
     footer:'<button class="btn primary" data-x>Got it</button>',
     onOpen:(v,close)=>{ $$('[data-go]',v).forEach(b=>b.onclick=()=>{const k=b.dataset.go;close();setTimeout(()=>go({name:k}),0)}); }});
 }
-function leave(){ hideSplash(); pushForget(); ME=null; unsubscribe(); $('#app').classList.add('hide'); $('#signin').classList.remove('hide'); signMode='login'; paintSignIn() }
+function leave(){ hideSplash(); pushForget(); try{ bepReset(); }catch(_){} ME=null; unsubscribe(); $('#app').classList.add('hide'); $('#signin').classList.remove('hide'); signMode='login'; paintSignIn() }
 
 /* extend a chain that ran out: append approvers, reopening the request if it had closed */
 function extendChainDialog(r){
@@ -1778,6 +1778,7 @@ const restrictedPage=k=>{ if(!restrictedAcct()) return true;
   if(k==='stuck') return myStuck().length+flowTagged().length+myAmends().length>0||ROUTE.name==='stuck';
   if((k==='tasks'||k==='task')&&DB.wtReady) return true;
   if((k==='meetings'||k==='meeting')&&DB.mtReady) return true;
+  if(k==='bep') return bepMay();
   if(ASSISTANT()) return k==='assist'||k==='gate'||k==='detail'||k==='flowdetail'||k==='req';   // worklist + own gate passes + read-only detail
   if(SUBADMIN()) return k==='people'||k==='gate'||k==='gpreport'||k==='inbox'||k==='garuda'||k==='req'||k==='detail';   // manage users (+ gate pass as an employee)
   return k==='gate'||k==='gpreport'||k==='req'||k==='detail'||k==='me'; };
@@ -1792,6 +1793,7 @@ const PAGES=[
   {k:'gate',label:'Gate Pass',grp:'Overview',badge:()=>gpBadge()},
   {k:'req',label:'Requisition',grp:'Overview',when:()=>reqPageOn(),badge:()=>reqWaiting().length},
   {k:'gpreport',label:'Gate Pass Reports',grp:'Overview',when:()=>canSeeReports()},
+  {k:'bep',label:'BEP calculator',grp:'Overview',when:()=>bepMay()},
   {k:'queue',label:'Waiting on me',grp:'My work',badge:()=>myQueue().length+flowMyTurn().length},
   {k:'tasks',label:'My tasks',grp:'My work',badge:()=>myTasks().length+wtBadge()},
   {k:'meetings',label:'Meetings',grp:'My work',when:()=>DB.mtReady&&(mtMayRecord()||(DB.meetings||[]).length>0),badge:()=>mtBadge()},
@@ -1885,6 +1887,7 @@ function moreSheet(){
 const routeHash=r=>'#'+r.name+(r.id?'/'+r.id:'');
 let _flDetailFresh=null;   // last flow id auto-refreshed on open (reset on every navigation)
 const go=(r,replace)=>{
+  if(r&&r.name==='bep'&&ROUTE.name!=='bep') bepReset();      // v188: the BEP calculator opens empty every time
   ROUTE=r; _flDetailFresh=null;
   // navigating always dismisses any open dialog so we never leave a stuck overlay
   try{ $$('.veil').forEach(x=>x.remove()); }catch(e){}
@@ -1947,6 +1950,7 @@ function renderRoute(v){
     case 'me': if(typingInView(v)&&$('#me-root',v)) break; v.innerHTML=viewMe(); wireMe(v); break;
     case 'org': v.innerHTML=viewOrg(); wireOrg(v); break;
     case 'find': v.innerHTML=viewFind(); wireFind(v); break;
+    case 'bep': v.innerHTML=viewBep(); wireBep(v); break;
     case 'person': v.innerHTML=viewPerson(ROUTE.id); wirePerson(v); break;
     case 'all': v.innerHTML=viewAll(); wireAll(v);
       head(ME.admin||ME.seeAll?'All requests':'Requests I can see',ME.admin||ME.seeAll?'One list for every file in the system: custom chains, PO / WO flows and requisitions':'One list for every file you raised, approve, or are on'); break;
@@ -3918,6 +3922,79 @@ function wtGroupEdit(g,done,start){
         try{ await rpc('task_group_save',{p_name:nm,p_people:d.people,p_id:g?g.id:null}); await loadWtGroups(); close(); toast('Group “'+nm+'” saved.','ok'); if(done) done(); wtGroupsBtn(); }
         catch(e){ btn.disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
     }});
+}
+/* v188 (157): BEP calculator. A page for the people the super admin ticks. Nothing is saved and nothing is read from
+   the database: the person types the five figures that are yellow in the sheet and the rest is worked out here.
+   The formulas are the sheet's, cell for cell (ALDS_BEP_Calculator.xlsx); GST 18% is fixed. Period "Month" is the
+   sheet as it is (× 30 and ÷ 30); "Day" leaves the 30 out. One calculator per department — ALDS for now. */
+const bepMay=()=>!!(ME&&(ME.owner||ME.bepAccess));
+const BEP_DEPTS=['ALDS'];
+let bepState={dept:'ALDS',period:'month',pct:'',daily:'',rsp:'',land:'',land2:''};
+function bepReset(){ bepState={dept:'ALDS',period:'month',pct:'',daily:'',rsp:'',land:'',land2:''}; }
+const bepNum=x=>{ const t=String(x==null?'':x).trim(); if(t==='') return null; const n=Number(t); return isFinite(n)?n:null; };
+/* every line of the sheet, by its cell. null = cannot be worked out yet */
+function bepCalc(o){ const pct=bepNum(o.pct), daily=bepNum(o.daily), rsp=bepNum(o.rsp), land=bepNum(o.land), land2=bepNum(o.land2), days=o.period==='day'?1:30, r={days};
+  r.sale=daily==null?null:daily*days;                                   // C5 = C6*30
+  r.newRsp=rsp==null||pct==null||1+pct/100===0?null:rsp/(1+pct/100);    // D7 = C7/(1+D3)
+  r.basic=rsp==null?null:rsp/1.18;                                      // C8 = C7/1.18
+  r.newBasic=r.newRsp==null?null:r.newRsp/1.18;                         // D8 = D7/1.18
+  r.gp=r.basic==null||land==null?null:r.basic-land;                     // C10 = C8-C9
+  r.newGp=r.newBasic==null||land2==null?null:r.newBasic-land2;          // D10 = D8-D9
+  r.deptGp=r.gp==null||r.sale==null?null:r.gp*r.sale;                   // C11 = C10*C5
+  r.totalGp=r.deptGp;                                                   // C13 = C11+C12 (Import GP, C12, is empty in the sheet)
+  r.bep=r.totalGp==null||r.newGp==null||r.newGp===0?null:r.totalGp/r.newGp/days;   // D15 = C13/D10/30
+  r.why=r.newGp!=null&&r.totalGp!=null&&r.newGp<=0?'At the new price the gross profit per litre is '+(r.newGp===0?'nil':'negative')+', so no quantity breaks even.':(r.bep!=null&&r.bep<0?'Today’s gross profit is already negative, so the break-even figure has no meaning.':'');
+  return r; }
+const bepFmt=(n,d)=>n==null||!isFinite(n)?'—':Number(n).toLocaleString('en-IN',{minimumFractionDigits:d==null?2:d,maximumFractionDigits:d==null?2:d});
+function bepOutHTML(){ const o=bepState, r=bepCalc(o), day=o.period==='day', per=day?'a day':'a month';
+  const td='padding:9px 6px;border-top:1px solid var(--line);vertical-align:top', line=(k,a,b,strong)=>'<tr'+(strong?' style="font-weight:700"':'')+'><td style="'+td+'">'+k+'</td><td class="num" style="'+td+';text-align:right;white-space:nowrap">'+a+'</td><td class="num" style="'+td+';text-align:right;white-space:nowrap">'+b+'</td></tr>';
+  const bad=!!r.why;
+  return '<div class="tblwrap" style="overflow-x:auto"><table id="bp-table" style="width:100%;min-width:300px;border-collapse:collapse;font-size:14px"><thead><tr><th style="text-align:left;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">Particulars</th><th style="text-align:right;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">Existing</th><th style="text-align:right;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">New</th></tr></thead><tbody>'+
+      line('Sale ('+(day?'one day':'monthly')+', litres)','<span id="bp-sale">'+bepFmt(r.sale,0)+'</span>','')+
+      line('RSP','<span id="bp-rsp0">'+bepFmt(bepNum(o.rsp))+'</span>','<span id="bp-newrsp">'+bepFmt(r.newRsp)+'</span>')+
+      line('Basic (without 18% GST)','<span id="bp-basic">'+bepFmt(r.basic)+'</span>','<span id="bp-newbasic">'+bepFmt(r.newBasic)+'</span>')+
+      line('Landing',bepFmt(bepNum(o.land)),bepFmt(bepNum(o.land2)))+
+      line('GP per litre','<span id="bp-gp">'+bepFmt(r.gp)+'</span>','<span id="bp-newgp"'+(r.newGp!=null&&r.newGp<=0?' style="color:var(--stop)"':'')+'>'+bepFmt(r.newGp)+'</span>')+
+      line(esc(o.dept)+' GP ('+per+')','<span id="bp-deptgp">'+(r.deptGp==null?'—':'₹'+bepFmt(r.deptGp))+'</span>','')+
+      line('Import GP','—','')+
+      line('Total company GP ('+per+')','<span id="bp-total">'+(r.totalGp==null?'—':'₹'+bepFmt(r.totalGp))+'</span>','',true)+
+    '</tbody></table></div>'+
+    '<div class="banner'+(bad?' hold':'')+'" style="margin-top:14px"><div style="min-width:0"><div class="hint" style="margin:0'+(bad?';color:var(--hold)':'')+'">BEP (in litres a day)</div>'+
+      '<div id="bp-bep" class="num" style="font-size:30px;font-weight:700;line-height:1.2">'+(bad||r.bep==null?'—':bepFmt(r.bep))+'</div>'+
+      '<div class="hint" id="bp-note" style="margin:2px 0 0'+(bad?';color:var(--hold)':'')+'">'+(bad?esc(r.why):r.bep==null?'Fill the five boxes above.':'The sale needed each day at the new price to earn the same gross profit as now'+(bepNum(o.daily)?' ('+bepFmt(r.bep/bepNum(o.daily),2)+' times today’s '+bepFmt(bepNum(o.daily),0)+' litres).':'.'))+'</div></div></div>'; }
+function viewBep(){
+  head('BEP calculator','Break-even sale after a change in the selling price');
+  if(!bepMay()) return '<div class="card"><div class="empty"><h3>This page is not open for you</h3><p class="hint">The super admin decides who can use the BEP calculator.</p></div></div>';
+  const o=bepState; if(BEP_DEPTS.indexOf(o.dept)<0) o.dept=BEP_DEPTS[0];
+  const box=(id,label,val,hint,unit)=>'<div><label for="'+id+'">'+label+'</label><div class="row" style="gap:6px;align-items:center"><input id="'+id+'" type="number" step="any" inputmode="decimal" value="'+esc(val)+'" style="background:#FFFBE0" autocomplete="off">'+(unit?'<span class="hint" style="margin:0">'+unit+'</span>':'')+'</div>'+(hint?'<div class="hint" style="margin-top:3px">'+hint+'</div>':'')+'</div>';
+  let html='<div class="card pad" style="margin-bottom:14px"><div class="grid g2" style="gap:12px"><div><label for="bp-dept">Department</label><select id="bp-dept">'+BEP_DEPTS.map(d=>'<option '+(o.dept===d?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select></div>'+
+      '<div><label>Worked out for</label><div class="seg" id="bp-period"><button type="button" data-bp="month" class="'+(o.period==='month'?'on':'')+'">Month (30 days)</button><button type="button" data-bp="day" class="'+(o.period==='day'?'on':'')+'">Day</button></div></div></div></div>'+
+    '<div class="card pad" style="margin-bottom:14px"><h3 style="margin:0 0 4px">'+esc(o.dept)+' — figures to enter</h3><p class="hint" style="margin:0 0 12px">Only these five boxes can be typed. Everything below is worked out. Nothing is saved: the page is empty again when you come back.</p>'+
+      '<div class="grid g2" style="gap:12px">'+
+        box('bp-daily','Daily average sale',o.daily,'','litres')+
+        box('bp-pct','Percentage',o.pct,'New RSP = RSP ÷ (1 + this percentage)','%')+
+        box('bp-rsp','RSP (existing)',o.rsp,'','₹')+
+        '<div></div>'+
+        box('bp-land','Landing (existing)',o.land,'','₹')+
+        box('bp-land2','Landing (new)',o.land2,'','₹')+
+      '</div><div style="margin-top:12px"><button type="button" class="btn sm" id="bp-clear">Clear</button></div></div>'+
+    '<div class="card pad" style="margin-bottom:14px" id="bp-out">'+bepOutHTML()+'</div>';
+  if(ME.owner){ const on=DB.users.filter(u=>u.active&&u.bepAccess&&!u.owner).sort((a,b)=>a.name.localeCompare(b.name));
+    html+='<div class="card" id="bp-who"><div class="row" style="padding:12px 16px;gap:10px"><div style="flex:1"><b>Who can open this page</b><div class="hint">You always can. Only the people added here see “BEP calculator” in their menu.</div></div><span class="tag t-prog">'+on.length+'</span></div>'+
+      '<div style="padding:0 16px 12px"><div id="bp-add"></div></div>'+
+      (on.length?on.map(u=>'<div class="filerow" style="border-top:1px solid var(--line);border-radius:0;padding:10px 16px"><div style="min-width:0;flex:1"><b>'+esc(u.name)+'</b><div class="hint">'+esc(u.role||'')+(u.dept?' · '+esc(u.dept):'')+'</div></div><button class="btn sm ghost" data-bpoff="'+u.id+'">Remove</button></div>').join(''):'<p class="hint" style="padding:0 16px 14px;margin:0">Nobody else yet.</p>')+'</div>'; }
+  return html; }
+function wireBep(v){
+  if(!$('#bp-out',v)) return;
+  const o=bepState, map={'bp-daily':'daily','bp-pct':'pct','bp-rsp':'rsp','bp-land':'land','bp-land2':'land2'};
+  Object.keys(map).forEach(id=>{ const el=$('#'+id,v); el.oninput=()=>{ o[map[id]]=el.value; $('#bp-out',v).innerHTML=bepOutHTML(); }; });
+  $('#bp-dept',v).onchange=()=>{ o.dept=$('#bp-dept',v).value; render(); };
+  $$('#bp-period [data-bp]',v).forEach(b=>b.onclick=()=>{ o.period=b.dataset.bp; $$('#bp-period [data-bp]',v).forEach(x=>x.classList.toggle('on',x===b)); $('#bp-out',v).innerHTML=bepOutHTML(); });
+  $('#bp-clear',v).onclick=()=>{ bepState={dept:o.dept,period:o.period,pct:'',daily:'',rsp:'',land:'',land2:''}; render(); };
+  if($('#bp-add',v)){ const set=async(id,on)=>{ try{ await rpc('bep_set_user',{p_user:id,p_on:on}); await load(['people']); render(); paintNav(); toast(user(id).name+(on?' can now open the BEP calculator.':' can no longer open the BEP calculator.'),'ok'); }
+      catch(e){ if(/bep_set_user|PGRST202|Could not find/i.test((e.code||'')+' '+(e.message||''))) toast('Run the latest database script first.','bad'); else fail(e); } };
+    personPicker($('#bp-add',v),{placeholder:'Search a name or employee ID to add',exclude:()=>DB.users.filter(u=>u.bepAccess||u.owner).map(u=>u.id),onPick:id=>set(id,true)});
+    $$('[data-bpoff]',v).forEach(b=>b.onclick=()=>set(b.dataset.bpoff,false)); }
 }
 /* v187 (156): tasks from a recording. The person uploads a voice recording (up to 10 minutes); the ask-setu function has
    Gemini write it down and list the tasks it hears; each suggestion opens the New task form filled in. Nothing is
