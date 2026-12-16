@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v188';
+const APP_VER='v189';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3929,54 +3929,63 @@ function wtGroupEdit(g,done,start){
    sheet as it is (× 30 and ÷ 30); "Day" leaves the 30 out. One calculator per department — ALDS for now. */
 const bepMay=()=>!!(ME&&(ME.owner||ME.bepAccess));
 const BEP_DEPTS=['ALDS'];
-let bepState={dept:'ALDS',period:'month',pct:'',daily:'',rsp:'',land:'',land2:''};
-function bepReset(){ bepState={dept:'ALDS',period:'month',pct:'',daily:'',rsp:'',land:'',land2:''}; }
+/* v189: the second sheet (16 Dec). Two calculators — "Monthly Sales wise" and "DAY Sales wise" — each with its own four
+   yellow cells (percentage, daily average, RSP, landing). Cell for cell:
+     Basic = RSP/1.18 · GP = Basic − Landing · ALDS GP = GP × sale (monthly: daily × 30; day: daily) · Total = ALDS GP + Import GP (empty)
+     Effective RSP = RSP/(1+%) · Basic = Effective RSP/1.18 · Margin = Effective RSP − Basic · BEP = Total/Margin (÷ 30 in the monthly one) */
+const bepBlank=()=>({pct:'',daily:'',rsp:'',land:''});
+let bepState={dept:'ALDS',period:'month',month:bepBlank(),day:bepBlank()};
+function bepReset(){ bepState={dept:'ALDS',period:'month',month:bepBlank(),day:bepBlank()}; }
 const bepNum=x=>{ const t=String(x==null?'':x).trim(); if(t==='') return null; const n=Number(t); return isFinite(n)?n:null; };
-/* every line of the sheet, by its cell. null = cannot be worked out yet */
-function bepCalc(o){ const pct=bepNum(o.pct), daily=bepNum(o.daily), rsp=bepNum(o.rsp), land=bepNum(o.land), land2=bepNum(o.land2), days=o.period==='day'?1:30, r={days};
-  r.sale=daily==null?null:daily*days;                                   // C5 = C6*30
-  r.newRsp=rsp==null||pct==null||1+pct/100===0?null:rsp/(1+pct/100);    // D7 = C7/(1+D3)
-  r.basic=rsp==null?null:rsp/1.18;                                      // C8 = C7/1.18
-  r.newBasic=r.newRsp==null?null:r.newRsp/1.18;                         // D8 = D7/1.18
-  r.gp=r.basic==null||land==null?null:r.basic-land;                     // C10 = C8-C9
-  r.newGp=r.newBasic==null||land2==null?null:r.newBasic-land2;          // D10 = D8-D9
-  r.deptGp=r.gp==null||r.sale==null?null:r.gp*r.sale;                   // C11 = C10*C5
-  r.totalGp=r.deptGp;                                                   // C13 = C11+C12 (Import GP, C12, is empty in the sheet)
-  r.bep=r.totalGp==null||r.newGp==null||r.newGp===0?null:r.totalGp/r.newGp/days;   // D15 = C13/D10/30
-  r.why=r.newGp!=null&&r.totalGp!=null&&r.newGp<=0?'At the new price the gross profit per litre is '+(r.newGp===0?'nil':'negative')+', so no quantity breaks even.':(r.bep!=null&&r.bep<0?'Today’s gross profit is already negative, so the break-even figure has no meaning.':'');
+/* every line of the sheet, by its cell (D = monthly block, G = day block). null = cannot be worked out yet */
+function bepCalc(o){ const mon=o.period!=='day', pct=bepNum(o.pct), daily=bepNum(o.daily), rsp=bepNum(o.rsp), land=bepNum(o.land), r={mon};
+  r.sale=daily==null?null:(mon?daily*30:daily);                         // D5 = D6*30   (the day block uses G6 itself)
+  r.basic=rsp==null?null:rsp/1.18;                                      // D8 = D7/1.18
+  r.gp=r.basic==null||land==null?null:r.basic-land;                     // D10 = D8-D9
+  r.deptGp=r.gp==null||r.sale==null?null:r.gp*r.sale;                   // D11 = D10*D5 · G11 = G6*G10
+  r.totalGp=r.deptGp;                                                   // D13 = D11+D12 (Import GP is empty in the sheet)
+  r.effRsp=rsp==null||pct==null||1+pct/100===0?null:rsp/(1+pct/100);    // D15 = D7/(1+D3)
+  r.effBasic=r.effRsp==null?null:r.effRsp/1.18;                         // D16 = D15/1.18
+  r.margin=r.effRsp==null?null:r.effRsp-r.effBasic;                     // D17 = D15-D16
+  r.bep=r.totalGp==null||r.margin==null||r.margin===0?null:(mon?r.totalGp/r.margin/30:r.totalGp/r.margin);   // D18 = D13/D17/30 · G18 = G13/G17
+  r.why=r.totalGp!=null&&r.margin!=null&&r.margin<=0?'The margin is '+(r.margin===0?'nil':'negative')+', so no quantity breaks even.':(r.bep!=null&&r.bep<0?'The gross profit is negative (landing is higher than the basic price), so the break-even figure has no meaning.':'');
   return r; }
 const bepFmt=(n,d)=>n==null||!isFinite(n)?'—':Number(n).toLocaleString('en-IN',{minimumFractionDigits:d==null?2:d,maximumFractionDigits:d==null?2:d});
-function bepOutHTML(){ const o=bepState, r=bepCalc(o), day=o.period==='day', per=day?'a day':'a month';
-  const td='padding:9px 6px;border-top:1px solid var(--line);vertical-align:top', line=(k,a,b,strong)=>'<tr'+(strong?' style="font-weight:700"':'')+'><td style="'+td+'">'+k+'</td><td class="num" style="'+td+';text-align:right;white-space:nowrap">'+a+'</td><td class="num" style="'+td+';text-align:right;white-space:nowrap">'+b+'</td></tr>';
-  const bad=!!r.why;
-  return '<div class="tblwrap" style="overflow-x:auto"><table id="bp-table" style="width:100%;min-width:300px;border-collapse:collapse;font-size:14px"><thead><tr><th style="text-align:left;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">Particulars</th><th style="text-align:right;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">Existing</th><th style="text-align:right;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">New</th></tr></thead><tbody>'+
-      line('Sale ('+(day?'one day':'monthly')+', litres)','<span id="bp-sale">'+bepFmt(r.sale,0)+'</span>','')+
-      line('RSP','<span id="bp-rsp0">'+bepFmt(bepNum(o.rsp))+'</span>','<span id="bp-newrsp">'+bepFmt(r.newRsp)+'</span>')+
-      line('Basic (without 18% GST)','<span id="bp-basic">'+bepFmt(r.basic)+'</span>','<span id="bp-newbasic">'+bepFmt(r.newBasic)+'</span>')+
-      line('Landing',bepFmt(bepNum(o.land)),bepFmt(bepNum(o.land2)))+
-      line('GP per litre','<span id="bp-gp">'+bepFmt(r.gp)+'</span>','<span id="bp-newgp"'+(r.newGp!=null&&r.newGp<=0?' style="color:var(--stop)"':'')+'>'+bepFmt(r.newGp)+'</span>')+
-      line(esc(o.dept)+' GP ('+per+')','<span id="bp-deptgp">'+(r.deptGp==null?'—':'₹'+bepFmt(r.deptGp))+'</span>','')+
+function bepOutHTML(){ const o=bepState, mon=o.period!=='day', f=o[mon?'month':'day'], r=bepCalc(Object.assign({period:o.period},f)), per=mon?'a month':'a day', bad=!!r.why;
+  const td='padding:9px 6px;border-top:1px solid var(--line);vertical-align:top', line=(k,a,id,strong,neg)=>'<tr'+(strong?' style="font-weight:700"':'')+'><td style="'+td+'">'+k+'</td><td class="num" style="'+td+';text-align:right;white-space:nowrap'+(neg?';color:var(--stop)':'')+'"'+(id?' id="'+id+'"':'')+'>'+a+'</td></tr>';
+  const sub=t=>'<tr><td colspan="2" style="padding:14px 6px 4px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--steel)">'+t+'</td></tr>';
+  return '<table id="bp-table" style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr><th style="text-align:left;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">Particulars</th><th style="text-align:right;padding:4px 6px;color:var(--steel);font-weight:600;font-size:12.5px">Total</th></tr></thead><tbody>'+
+      (mon?line('Existing sale (monthly, litres)',bepFmt(r.sale,0),'bp-sale'):'')+
+      line('Daily average (litres)',bepFmt(bepNum(f.daily),0),'bp-daily0')+
+      line('RSP',bepFmt(bepNum(f.rsp)),'bp-rsp0')+
+      line('Basic',bepFmt(r.basic),'bp-basic')+
+      line('Landing',bepFmt(bepNum(f.land)),'')+
+      line('GP',bepFmt(r.gp),'bp-gp',false,r.gp!=null&&r.gp<0)+
+      line(esc(o.dept)+' GP ('+per+')',r.deptGp==null?'—':'₹'+bepFmt(r.deptGp),'bp-deptgp')+
       line('Import GP','—','')+
-      line('Total company GP ('+per+')','<span id="bp-total">'+(r.totalGp==null?'—':'₹'+bepFmt(r.totalGp))+'</span>','',true)+
-    '</tbody></table></div>'+
-    '<div class="banner'+(bad?' hold':'')+'" style="margin-top:14px"><div style="min-width:0"><div class="hint" style="margin:0'+(bad?';color:var(--hold)':'')+'">BEP (in litres a day)</div>'+
+      line('Total company GP ('+per+')',r.totalGp==null?'—':'₹'+bepFmt(r.totalGp),'bp-total',true)+
+      sub('After the percentage')+
+      line('Effective RSP',bepFmt(r.effRsp),'bp-effrsp')+
+      line('Basic',bepFmt(r.effBasic),'bp-effbasic')+
+      line('Margin',bepFmt(r.margin),'bp-margin',false,r.margin!=null&&r.margin<=0)+
+    '</tbody></table>'+
+    '<div class="banner'+(bad?' hold':'')+'" style="margin-top:14px"><div style="min-width:0"><div class="hint" style="margin:0'+(bad?';color:var(--hold)':'')+'">BEP (in litres'+(mon?' a day':'')+')</div>'+
       '<div id="bp-bep" class="num" style="font-size:30px;font-weight:700;line-height:1.2">'+(bad||r.bep==null?'—':bepFmt(r.bep))+'</div>'+
-      '<div class="hint" id="bp-note" style="margin:2px 0 0'+(bad?';color:var(--hold)':'')+'">'+(bad?esc(r.why):r.bep==null?'Fill the five boxes above.':'The sale needed each day at the new price to earn the same gross profit as now'+(bepNum(o.daily)?' ('+bepFmt(r.bep/bepNum(o.daily),2)+' times today’s '+bepFmt(bepNum(o.daily),0)+' litres).':'.'))+'</div></div></div>'; }
+      '<div class="hint" id="bp-note" style="margin:2px 0 0'+(bad?';color:var(--hold)':'')+'">'+(bad?esc(r.why):r.bep==null?'Fill the four boxes above.':(mon?'Total company GP ÷ Margin ÷ 30.':'Total company GP ÷ Margin.'))+'</div></div></div>'; }
 function viewBep(){
   head('BEP calculator','Break-even sale after a change in the selling price');
   if(!bepMay()) return '<div class="card"><div class="empty"><h3>This page is not open for you</h3><p class="hint">The super admin decides who can use the BEP calculator.</p></div></div>';
   const o=bepState; if(BEP_DEPTS.indexOf(o.dept)<0) o.dept=BEP_DEPTS[0];
+  const mon=o.period!=='day', f=o[mon?'month':'day'], pre=mon?'bp-m-':'bp-d-';      // own box ids for each calculator, so a redraw never carries one's figures into the other
   const box=(id,label,val,hint,unit)=>'<div><label for="'+id+'">'+label+'</label><div class="row" style="gap:6px;align-items:center"><input id="'+id+'" type="number" step="any" inputmode="decimal" value="'+esc(val)+'" style="background:#FFFBE0" autocomplete="off">'+(unit?'<span class="hint" style="margin:0">'+unit+'</span>':'')+'</div>'+(hint?'<div class="hint" style="margin-top:3px">'+hint+'</div>':'')+'</div>';
   let html='<div class="card pad" style="margin-bottom:14px"><div class="grid g2" style="gap:12px"><div><label for="bp-dept">Department</label><select id="bp-dept">'+BEP_DEPTS.map(d=>'<option '+(o.dept===d?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select></div>'+
-      '<div><label>Worked out for</label><div class="seg" id="bp-period"><button type="button" data-bp="month" class="'+(o.period==='month'?'on':'')+'">Month (30 days)</button><button type="button" data-bp="day" class="'+(o.period==='day'?'on':'')+'">Day</button></div></div></div></div>'+
-    '<div class="card pad" style="margin-bottom:14px"><h3 style="margin:0 0 4px">'+esc(o.dept)+' — figures to enter</h3><p class="hint" style="margin:0 0 12px">Only these five boxes can be typed. Everything below is worked out. Nothing is saved: the page is empty again when you come back.</p>'+
+      '<div><label>Calculator</label><div class="seg" id="bp-period"><button type="button" data-bp="month" class="'+(mon?'on':'')+'">Monthly sales wise</button><button type="button" data-bp="day" class="'+(mon?'':'on')+'">Day sales wise</button></div></div></div></div>'+
+    '<div class="card pad" style="margin-bottom:14px"><h3 style="margin:0 0 4px" id="bp-title">'+esc(o.dept)+' — '+(mon?'Monthly sales wise':'Day sales wise')+'</h3><p class="hint" style="margin:0 0 12px">Only these four boxes can be typed. Everything below is worked out. Each calculator keeps its own figures while you are on this page. Nothing is saved: the page is empty again when you come back.</p>'+
       '<div class="grid g2" style="gap:12px">'+
-        box('bp-daily','Daily average sale',o.daily,'','litres')+
-        box('bp-pct','Percentage',o.pct,'New RSP = RSP ÷ (1 + this percentage)','%')+
-        box('bp-rsp','RSP (existing)',o.rsp,'','₹')+
-        '<div></div>'+
-        box('bp-land','Landing (existing)',o.land,'','₹')+
-        box('bp-land2','Landing (new)',o.land2,'','₹')+
+        box(pre+'pct','Percentage',f.pct,'Effective RSP = RSP ÷ (1 + this percentage)','%')+
+        box(pre+'daily','Daily average',f.daily,mon?'Monthly sale = this × 30':'','litres')+
+        box(pre+'rsp','RSP',f.rsp,'','₹')+
+        box(pre+'land','Landing',f.land,'','₹')+
       '</div><div style="margin-top:12px"><button type="button" class="btn sm" id="bp-clear">Clear</button></div></div>'+
     '<div class="card pad" style="margin-bottom:14px" id="bp-out">'+bepOutHTML()+'</div>';
   if(ME.owner){ const on=DB.users.filter(u=>u.active&&u.bepAccess&&!u.owner).sort((a,b)=>a.name.localeCompare(b.name));
@@ -3986,11 +3995,11 @@ function viewBep(){
   return html; }
 function wireBep(v){
   if(!$('#bp-out',v)) return;
-  const o=bepState, map={'bp-daily':'daily','bp-pct':'pct','bp-rsp':'rsp','bp-land':'land','bp-land2':'land2'};
-  Object.keys(map).forEach(id=>{ const el=$('#'+id,v); el.oninput=()=>{ o[map[id]]=el.value; $('#bp-out',v).innerHTML=bepOutHTML(); }; });
+  const o=bepState, cur=()=>o[o.period!=='day'?'month':'day'], pre=o.period!=='day'?'bp-m-':'bp-d-', keys=['daily','pct','rsp','land'];
+  keys.forEach(k=>{ const el=$('#'+pre+k,v); el.oninput=()=>{ cur()[k]=el.value; $('#bp-out',v).innerHTML=bepOutHTML(); }; });
   $('#bp-dept',v).onchange=()=>{ o.dept=$('#bp-dept',v).value; render(); };
-  $$('#bp-period [data-bp]',v).forEach(b=>b.onclick=()=>{ o.period=b.dataset.bp; $$('#bp-period [data-bp]',v).forEach(x=>x.classList.toggle('on',x===b)); $('#bp-out',v).innerHTML=bepOutHTML(); });
-  $('#bp-clear',v).onclick=()=>{ bepState={dept:o.dept,period:o.period,pct:'',daily:'',rsp:'',land:'',land2:''}; render(); };
+  $$('#bp-period [data-bp]',v).forEach(b=>b.onclick=()=>{ if(o.period===b.dataset.bp) return; o.period=b.dataset.bp; render(); });
+  $('#bp-clear',v).onclick=()=>{ o[o.period!=='day'?'month':'day']=bepBlank(); keys.forEach(k=>{ $('#'+pre+k,v).value=''; }); render(); };
   if($('#bp-add',v)){ const set=async(id,on)=>{ try{ await rpc('bep_set_user',{p_user:id,p_on:on}); await load(['people']); render(); paintNav(); toast(user(id).name+(on?' can now open the BEP calculator.':' can no longer open the BEP calculator.'),'ok'); }
       catch(e){ if(/bep_set_user|PGRST202|Could not find/i.test((e.code||'')+' '+(e.message||''))) toast('Run the latest database script first.','bad'); else fail(e); } };
     personPicker($('#bp-add',v),{placeholder:'Search a name or employee ID to add',exclude:()=>DB.users.filter(u=>u.bepAccess||u.owner).map(u=>u.id),onPick:id=>set(id,true)});
