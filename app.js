@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v184';
+const APP_VER='v185';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3757,7 +3757,8 @@ const WA_ST={queued:'waiting to go',sending:'going',sent:'sent',delivered:'deliv
 const wtMap=t=>({id:t.id,ref:t.ref,kind:t.kind,title:t.title,details:t.details||'',priority:t.priority,dueOn:t.due_on||'',dueTime:String(t.due_time||'').slice(0,5),waTimes:(t.wa_times||[]).map(x=>String(x).slice(0,5)),loop:t.loop||[],createdBy:t.created_by,status:t.status,madeBy:t.made_by||null,approval:t.approval||'none',approvedAt:ts(t.approved_at),editedAt:ts(t.edited_at),
     rating:t.rating,ratingNote:t.rating_note||'',cancelWhy:t.cancel_why||'',createdAt:ts(t.created_at),closedAt:ts(t.closed_at),
     people:(t.people||[]).map(p=>({userId:p.user_id,part:p.part||'',dueOn:p.due_on||'',dueTime:String(p.due_time||'').slice(0,5),extTime:String(p.ext_time||'').slice(0,5),status:p.status,declineWhy:p.decline_why||'',submitNote:p.submit_note||'',submittedAt:ts(p.submitted_at),
-      rating:p.rating,ratingNote:p.rating_note||'',returned:p.returned||0,extDue:p.ext_due||'',extWhy:p.ext_why||''}))});
+      rating:p.rating,ratingNote:p.rating_note||'',returned:p.returned||0,extDue:p.ext_due||'',extWhy:p.ext_why||''})),
+    removed:(t.removed||[]).map(p=>({userId:p.user_id,part:p.part||'',status:p.status,submitNote:p.submit_note||'',rating:p.rating,ratingNote:p.rating_note||'',by:p.removed_by_name||'',at:ts(p.removed_at)}))});   // v185 (155)
 const WT_KIND={personal:'Personal',single:'One person',shared:'Shared',split:'Split'};
 const WT_PRI={high:['t-bad','High'],medium:['t-hold','Medium'],low:['t-wait','Low']};
 const dOn=d=>d?fmtD(new Date(d+'T00:00:00').getTime()):'';
@@ -4008,7 +4009,7 @@ async function wtLoadDetail(id){
   wtDetail={id,loading:false,edits:(r[2]&&!r[2].error&&r[2].data)||[],wa:((r[3]&&!r[3].error&&r[3].data)||[]).map(x=>({userId:x.user_id,kind:x.kind,status:x.status,error:x.error||'',at:ts(x.at)})),events:(r[0].data||[]).map(e=>({id:e.id,userId:e.user_id,by:e.by_name,action:e.action,detail:e.detail||'',at:ts(e.at),editedAt:ts(e.edited_at),mentions:e.mentions||[],via:e.via||''})),files:(r[1].data||[]).map(f=>({id:f.id,userId:f.user_id,name:f.name,path:f.path,size:f.size,at:ts(f.at)}))};
   if(ROUTE.name==='task'&&ROUTE.id===id&&!typingInView()) render();
 }
-const WT_ACT={created:'created the task',submitted:'marked it done',accepted:'accepted',closed:'Task closed','kept in loop':'kept in loop','removed from loop':'removed from loop','sent back':'sent it back',declined:'declined','asked for time':'asked for more time','more time given':'gave more time','more time refused':'did not give more time',changed:'changed',cancelled:'cancelled the task','person added':'added',approved:'approved it',refused:'refused it',withdrawn:'withdrew it'};
+const WT_ACT={created:'created the task',submitted:'marked it done',accepted:'accepted',closed:'Task closed','kept in loop':'kept in loop','removed from loop':'removed from loop','sent back':'sent it back',declined:'declined','asked for time':'asked for more time','more time given':'gave more time','more time refused':'did not give more time',changed:'changed',cancelled:'cancelled the task','person added':'added','person removed':'removed',approved:'approved it',refused:'refused it',withdrawn:'withdrew it'};
 // v156: a comment / the task wording can be edited for one hour
 const WT_EDIT_MS=3600000;
 const wtCanEditCom=e=>e.action==='comment'&&e.userId===ME.id&&Date.now()-e.at<WT_EDIT_MS;
@@ -4064,7 +4065,11 @@ function viewTask(id){
           (p.status==='declined'&&p.declineWhy?'<div class="hint">“'+esc(p.declineWhy)+'”</div>':'')+(p.submitNote&&p.status!=='open'?'<div class="hint">Note: '+esc(p.submitNote)+'</div>':'')+(p.ratingNote?'<div class="hint">Remark: '+esc(p.ratingNote)+'</div>':'')+
           (p.extDue&&p.status==='open'?'<div class="hint" style="color:var(--hold)">Asks for time until '+esc(wtDueTxt(p.extDue,p.extTime))+' — '+esc(p.extWhy)+'</div>':'')+(wtDetail.id===id?waLineHTML(u.id):'')+'</div>'+
           (mine&&open&&p.status==='submitted'?'<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ok" data-acc="'+u.id+'">Accept &amp; rate</button><button class="btn sm" data-ret="'+u.id+'">Send back</button></div>':'')+
-          (mine&&open&&p.status==='open'&&p.extDue?'<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ok" data-extok="'+u.id+'">Give time</button><button class="btn sm" data-extno="'+u.id+'">Refuse</button></div>':'')+'</div></div>'; }).join('')+'</div>';
+          (mine&&open&&p.status==='open'&&p.extDue?'<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ok" data-extok="'+u.id+'">Give time</button><button class="btn sm" data-extno="'+u.id+'">Refuse</button></div>':'')+
+          (mine&&open&&!prop&&DB.wtRemoveOK!==false?'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto">'+(t.kind==='split'&&p.status==='open'?'<button class="btn sm ghost" data-ppart="'+u.id+'">Change part</button>':'')+(t.people.filter(x=>x.status!=='declined'&&x.userId!==u.id).length?'<button class="btn sm ghost" data-prem="'+u.id+'" style="color:var(--stop)">Remove</button>':'')+'</div>':'')+
+          '</div></div>'; }).join('')+
+      // v185 (155): people taken off the task — what they had done is kept
+      ((t.removed||[]).length?'<div style="padding:10px 16px;border-top:1px solid var(--line);background:var(--surface-2)" id="tk-removed"><b style="font-size:13px">Removed from this task</b>'+t.removed.map(p=>'<div class="hint" style="margin-top:5px"><b style="color:var(--ink)">'+esc(user(p.userId).name)+'</b>'+(p.part?' · '+esc(p.part):'')+' · '+(p.status==='accepted'?'work accepted'+(p.rating?' '+stars(p.rating):''):p.status==='submitted'?'had marked it done':p.status==='declined'?'had declined':'was working')+(p.submitNote?' · note: '+esc(p.submitNote):'')+'<br>Removed by '+esc(p.by||'the giver')+(p.at?' · '+esc(fmtDT(p.at)):'')+'</div>').join('')+'</div>':'')+'</div>';
   }
   // v165 (137): who is kept in loop
   if(t.kind!=='personal'){ const canLoop=(mine||t.madeBy===ME.id)&&(open||prop), L=t.loop||[];
@@ -4109,6 +4114,12 @@ function wireTask(v){
     ask({title:'Accept and rate',intro:'The rating is for '+esc(who)+'.',fields:'<div id="ak-stars" style="font-size:34px;letter-spacing:6px;cursor:pointer;user-select:none;text-align:center"></div><div class="hint" id="ak-lbl" style="text-align:center;min-height:18px"></div><label for="ak-rem" style="margin-top:10px">Remark (optional)</label><input id="ak-rem" type="text" maxlength="500">',go:'Accept',done:'Accepted and rated.',
       open:m=>{ const L=['','Poor','Below expectation','Good','Very good','Excellent'], paint=()=>{ $('#ak-stars',m).innerHTML=[1,2,3,4,5].map(i=>'<span data-s="'+i+'" style="color:'+(i<=n?'#D9930D':'var(--line-2)')+'">★</span>').join(''); $('#ak-lbl',m).textContent=n?n+' of 5 — '+L[n]:'Tap a star'; $$('[data-s]',m).forEach(x=>x.onclick=()=>{ n=+x.dataset.s; $('#ak-err',m).textContent=''; paint(); }); }; paint(); },
       run:m=>rpc('wt_review',{p_task:id,p_user:t.kind==='split'?b.dataset.acc:null,p_accept:true,p_rating:n||null,p_remark:$('#ak-rem',m).value})}); });
+  $$('[data-prem]',v).forEach(b=>b.onclick=()=>{ const u=user(b.dataset.prem), pp=t.people.find(x=>x.userId===u.id)||{};
+    ask({title:'Remove '+u.name+' from this task?',intro:esc(u.name)+' will be told, will no longer see this task and will get no more reminders for it.'+(pp.status==='submitted'||pp.status==='accepted'?' What they already did stays on the task under “Removed”.':'')+' You can add them again later.',fields:'',go:'Remove',done:u.name+' removed from the task.',
+      run:()=>rpc('wt_remove_person',{p_task:id,p_user:u.id}).catch(e=>{ if(/wt_remove_person|PGRST202|Could not find/i.test((e.code||'')+' '+(e.message||''))){ DB.wtRemoveOK=false; throw new Error('This is not switched on yet. Ask the admin to run the latest database script.'); } throw e; })}); });
+  $$('[data-ppart]',v).forEach(b=>b.onclick=()=>{ const u=user(b.dataset.ppart), pp=t.people.find(x=>x.userId===u.id)||{};
+    ask({title:'Change the part of '+u.name,intro:esc(u.name)+' is told. The earlier wording is kept in the edit history.',fields:'<label for="ak-npart">Their part of the work</label><input id="ak-npart" type="text" maxlength="300" value="'+esc(pp.part||'')+'">',go:'Save',done:'Part changed.',
+      run:m=>{ const x=$('#ak-npart',m).value.trim(); if(x.length<2) throw new Error('Say what this person has to do'); return rpc('wt_part_set',{p_task:id,p_user:u.id,p_part:x}); }}); });
   $$('[data-ret]',v).forEach(b=>b.onclick=()=>ask({title:'Send it back',fields:'<label for="ak-rem">What has to be redone?</label><input id="ak-rem" type="text" maxlength="500">',go:'Send back',done:'Sent back.',run:m=>rpc('wt_review',{p_task:id,p_user:t.kind==='split'?b.dataset.ret:null,p_accept:false,p_rating:null,p_remark:$('#ak-rem',m).value})}));
   $$('[data-extok]',v).forEach(b=>b.onclick=()=>run('wt_extension_decide',{p_task:id,p_user:b.dataset.extok,p_ok:true},'More time given.'));
   $$('[data-extno]',v).forEach(b=>b.onclick=()=>run('wt_extension_decide',{p_task:id,p_user:b.dataset.extno,p_ok:false},'Refused. The due date stays.'));
