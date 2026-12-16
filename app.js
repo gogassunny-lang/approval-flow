@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v190';
+const APP_VER='v191';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -1473,9 +1473,11 @@ function purgeAllDialog(){
 function purgeUserDialog(u){
   modal({title:'Remove '+u.name,
     body:'<p style="margin-top:0">Removes the account <b>'+esc(u.email)+'</b> entirely. Refused if they still appear on any request — delete those first, or switch the account off instead, which keeps the history.</p>'+
-      '<div style="margin-top:14px"><label for="pu-why">Why</label><input id="pu-why" type="text" placeholder="e.g. test account"></div><div id="pu-err" style="color:var(--stop);font-size:13px;margin-top:10px"></div>',
+      '<div style="margin-top:14px"><label for="pu-why">Why</label><input id="pu-why" type="text" placeholder="e.g. test account"></div><div id="pu-err" style="color:var(--stop);font-size:13px;margin-top:10px"></div>'+
+      (ME.owner&&DB.dupReady!==false?'<div class="sep"></div><p class="hint" style="margin:0 0 6px">Is this a second profile of a person who has another one? Then its tasks, approvals and gate passes can be moved to the correct profile first.</p><button type="button" class="btn sm" id="pu-dup">This is a duplicate profile…</button>':''),
     footer:'<button class="btn" data-x>Cancel</button><button class="btn bad" id="pu-go">Remove account</button>',
-    onOpen:(v,close)=>{$('#pu-go',v).onclick=async()=>{const why=$('#pu-why',v).value.trim(); if(why.length<4) return $('#pu-err',v).textContent='Say why.';
+    onOpen:(v,close)=>{ if($('#pu-dup',v)) $('#pu-dup',v).onclick=()=>closeThen(close,()=>dupDeleteDialog(u.id,null));
+      $('#pu-go',v).onclick=async()=>{const why=$('#pu-why',v).value.trim(); if(why.length<4) return $('#pu-err',v).textContent='Say why.';
       $('#pu-go',v).disabled=true;
       try{ const res=await rpc('purge_user',{p_user:u.id,p_why:why}); close(); await load(); render();
         toast(res.auth_deleted?res.name+' removed.':res.name+' switched off; remove the sign-in from Supabase → Authentication → Users.',res.auth_deleted?'ok':'bad') }
@@ -3508,8 +3510,10 @@ function viewOrg(){
   const todo=u=>{ const k=hierState(u); return k==='none'||k==='wait'||k==='open'; };
   let html='<div id="org-root">';
   if(!DB.numReady) orgTab='people';
-  if(DB.numReady) html+='<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:14px"><button class="btn sm '+(orgTab==='people'?'primary':'')+'" data-orgtab="people">Requests &amp; hierarchy</button><button class="btn sm '+(orgTab==='details'?'primary':'')+'" data-orgtab="details">Details &amp; number register</button>'+(ME.owner&&DB.aiReady?'<button class="btn sm '+(orgTab==='ai'?'primary':'')+'" data-orgtab="ai">Ask SETU</button>':'')+(ME.owner&&DB.mtReady?'<button class="btn sm '+(orgTab==='meet'?'primary':'')+'" data-orgtab="meet">Meetings</button>':'')+(ME.owner&&DB.ownReady?'<button class="btn sm '+(orgTab==='chats'?'primary':'')+'" data-orgtab="chats">Chats</button><button class="btn sm '+(orgTab==='clean'?'primary':'')+'" data-orgtab="clean">Clean up</button>':'')+'</div>';
+  if(DB.numReady) html+='<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:14px"><button class="btn sm '+(orgTab==='people'?'primary':'')+'" data-orgtab="people">Requests &amp; hierarchy</button><button class="btn sm '+(orgTab==='details'?'primary':'')+'" data-orgtab="details">Details &amp; number register</button>'+(ME.owner&&DB.aiReady?'<button class="btn sm '+(orgTab==='ai'?'primary':'')+'" data-orgtab="ai">Ask SETU</button>':'')+(ME.owner&&DB.mtReady?'<button class="btn sm '+(orgTab==='meet'?'primary':'')+'" data-orgtab="meet">Meetings</button>':'')+(ME.owner&&DB.ownReady?'<button class="btn sm '+(orgTab==='chats'?'primary':'')+'" data-orgtab="chats">Chats</button><button class="btn sm '+(orgTab==='clean'?'primary':'')+'" data-orgtab="clean">Clean up</button>':'')+(ME.owner&&DB.dupReady!==false?'<button class="btn sm '+(orgTab==='dups'?'primary':'')+'" data-orgtab="dups">Duplicate profiles</button>':'')+'</div>';
   if((orgTab==='chats'||orgTab==='clean')&&!(ME.owner&&DB.ownReady)) orgTab='people';
+  if(orgTab==='dups'&&!(ME.owner&&DB.dupReady!==false)) orgTab='people';
+  if(orgTab==='dups') return html+viewOrgDups()+'</div>';
   if(orgTab==='chats') return html+viewOwnChats()+'</div>';
   if(orgTab==='clean') return html+viewOwnClean()+'</div>';
   if(orgTab==='ai'&&ME.owner&&DB.aiReady) return html+viewOrgAI()+'</div>';
@@ -3546,7 +3550,7 @@ function wireOrg(v){
   wirePersonLinks(v);
   $$('[data-orgtab]',v).forEach(b=>b.onclick=()=>{ orgTab=b.dataset.orgtab; render(); });
   $$('[data-edit]',v).forEach(b=>b.onclick=()=>orgEditDialog(user(b.dataset.edit)));
-  wireOrgDetails(v); wireOrgAI(v); wireOrgMeet(v); wireOwnChats(v); wireOwnClean(v);
+  wireOrgDetails(v); wireOrgAI(v); wireOrgMeet(v); wireOwnChats(v); wireOwnClean(v); wireOrgDups(v);
   $$('[data-orgf]',v).forEach(b=>b.onclick=()=>{ orgF=b.dataset.orgf; render(); });
   const qi=$('#org-q',v); if(qi) qi.oninput=()=>{ orgQ=qi.value; const pos=qi.selectionStart; render(); const el=$('#org-q'); if(el){ el.focus(); try{ el.setSelectionRange(pos,pos); }catch(_){} } };
   $$('[data-unlock]',v).forEach(b=>b.onclick=()=>act('hier_unlock',{p_user:b.dataset.unlock},user(b.dataset.unlock).name+' can correct their line now.'));
@@ -3762,7 +3766,7 @@ const wtMap=t=>({id:t.id,ref:t.ref,kind:t.kind,title:t.title,details:t.details||
     rating:t.rating,ratingNote:t.rating_note||'',cancelWhy:t.cancel_why||'',createdAt:ts(t.created_at),closedAt:ts(t.closed_at),
     people:(t.people||[]).map(p=>({userId:p.user_id,part:p.part||'',dueOn:p.due_on||'',dueTime:String(p.due_time||'').slice(0,5),extTime:String(p.ext_time||'').slice(0,5),status:p.status,declineWhy:p.decline_why||'',submitNote:p.submit_note||'',submittedAt:ts(p.submitted_at),
       rating:p.rating,ratingNote:p.rating_note||'',returned:p.returned||0,extDue:p.ext_due||'',extWhy:p.ext_why||''})),
-    removed:(t.removed||[]).map(p=>({userId:p.user_id,part:p.part||'',status:p.status,submitNote:p.submit_note||'',rating:p.rating,ratingNote:p.rating_note||'',by:p.removed_by_name||'',at:ts(p.removed_at)}))});   // v185 (155)
+    removed:(t.removed||[]).map(p=>({userId:p.user_id,userName:p.user_name||'',part:p.part||'',status:p.status,submitNote:p.submit_note||'',rating:p.rating,ratingNote:p.rating_note||'',by:p.removed_by_name||'',at:ts(p.removed_at)}))});   // v185 (155)
 const WT_KIND={personal:'Personal',single:'One person',shared:'Shared',split:'Split'};
 const WT_PRI={high:['t-bad','High'],medium:['t-hold','Medium'],low:['t-wait','Low']};
 const dOn=d=>d?fmtD(new Date(d+'T00:00:00').getTime()):'';
@@ -3921,6 +3925,77 @@ function wtGroupEdit(g,done,start){
         btn.disabled=true;
         try{ await rpc('task_group_save',{p_name:nm,p_people:d.people,p_id:g?g.id:null}); await loadWtGroups(); close(); toast('Group “'+nm+'” saved.','ok'); if(done) done(); wtGroupsBtn(); }
         catch(e){ btn.disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
+    }});
+}
+/* v191 (158): duplicate profiles — super admin only. Org & profiles → Duplicate profiles lists accounts that share a name,
+   a mobile number or an email. Deleting one: its tasks, approvals, flow files, gate passes and meetings are moved to
+   the person's correct profile by the server (dup_delete), the givers of the moved tasks are told, and the delete is
+   logged. Without a correct profile it is allowed only when nothing but tasks it was doing is on it. */
+let dupList=null, dupBusy=false, dupQ='';
+function dupLoad(force){ if(dupBusy||(dupList&&!force)) return; dupBusy=true;
+  SB.rpc('dup_list').then(r=>{ dupBusy=false; if(r.error){ if(/PGRST202|42883|could not find|does not exist/i.test((r.error.code||'')+' '+(r.error.message||''))) DB.dupReady=false; dupList=[]; } else { DB.dupReady=true; dupList=r.data||[]; }
+    if(ROUTE.name==='org'&&orgTab==='dups'&&!$('.veil')) render(); },()=>{ dupBusy=false; dupList=[]; }); }
+const DUP_WHY={email:'Same email',mobile:'Same mobile number',name:'Same name'};
+const dupHas=c=>{ c=c||{}; const a=[]; const add=(n,one,many)=>{ n=Number(n)||0; if(n) a.push(n+' '+(n===1?one:many)); };
+  add(c.tasks_doing,'open task','open tasks'); add(c.tasks_given,'task given','tasks given'); add(c.tasks_done,'closed task','closed tasks'); add(c.tasks_own,'own to-do','own to-dos');
+  add(c.requests,'request raised','requests raised'); add(c.flows,'fixed-flow file raised','fixed-flow files raised'); add(c.approvals,'approval step','approval steps'); add(c.gate,'gate pass','gate passes'); add(c.meetings,'meeting','meetings'); add(c.files,'file uploaded','files uploaded'); add(c.team,'person reporting to it','people reporting to it');
+  return a; };
+function viewOrgDups(){
+  if(dupList===null){ dupLoad(); return '<div class="card pad"><span class="spin" style="vertical-align:-3px;margin-right:8px"></span>Looking for profiles that may be the same person…</div>'; }
+  const q=dupQ.trim().toLowerCase(), L=dupList.filter(g=>!q||g.people.some(p=>(p.name+' '+p.email+' '+p.emp_id+' '+p.phone).toLowerCase().indexOf(q)>-1));
+  let h='<div class="card pad" style="margin-bottom:14px"><h3 style="margin:0 0 4px">Possible duplicate profiles</h3><p class="hint" style="margin:0 0 10px">Accounts that share a name, a mobile number or an email. They are only possible duplicates: two different people can have the same name. Deleting a profile moves its work to the person’s correct profile; it cannot be undone.</p>'+
+    '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><input id="dp-q" type="search" placeholder="Search a name, email or employee ID" value="'+esc(dupQ)+'" style="flex:1;min-width:180px"><button class="btn sm" id="dp-re">Look again</button><span class="tag t-prog" id="dp-n">'+L.length+' group'+(L.length===1?'':'s')+'</span></div></div>';
+  if(!L.length) return h+'<div class="card"><div class="empty"><h3>'+(dupList.length?'Nothing matches that search':'No possible duplicates')+'</h3><p class="hint">'+(dupList.length?'':'No two accounts share a name, a mobile number or an email.')+'</p></div></div>';
+  h+=L.map(g=>'<div class="card" style="margin-bottom:12px" data-dupg><div style="padding:10px 16px;border-bottom:1px solid var(--line)"><b>'+esc(g.why.split(', ').map(w=>DUP_WHY[w]||w).join(' · '))+'</b></div>'+
+      g.people.map(p=>{ const has=dupHas(p.counts), other=g.people.filter(o=>o.id!==p.id);
+        return '<div class="filerow" style="border:0;border-top:1px solid var(--line);border-radius:0;padding:10px 16px;align-items:flex-start;flex-wrap:wrap" data-dupp="'+p.id+'"><div style="min-width:0;flex:1"><b>'+esc(p.name)+'</b> '+(p.active?'':'<span class="tag t-wait">Switched off</span> ')+(p.gate_only?'<span class="tag t-wait">Gate pass only</span>':'')+
+          '<div class="hint">'+esc(p.email)+(p.emp_id?' · Emp ID '+esc(p.emp_id):'')+(p.phone?' · '+esc(p.phone):'')+'</div>'+
+          '<div class="hint">'+(p.last_login?'Last signed in '+esc(fmtD(ts(p.last_login))):'Never signed in')+' · made '+esc(fmtD(ts(p.created_at)))+'</div>'+
+          '<div class="hint" style="margin-top:2px'+(has.length?';color:var(--ink)':'')+'">'+(has.length?'On it: '+esc(has.join(' · ')):'Nothing on it')+'</div></div>'+
+          '<button class="btn sm bad" data-dupdel="'+p.id+'" data-dupinto="'+(other.length===1?other[0].id:'')+'">Delete this one</button></div>'; }).join('')+'</div>').join('');
+  return h; }
+function wireOrgDups(v){
+  if(orgTab!=='dups') return;
+  const q=$('#dp-q',v); if(q) q.oninput=()=>{ dupQ=q.value; clearTimeout(wireOrgDups._t); wireOrgDups._t=setTimeout(()=>{ if(ROUTE.name==='org'&&orgTab==='dups') render(); },350); };
+  if($('#dp-re',v)) $('#dp-re',v).onclick=()=>{ dupList=null; render(); };
+  $$('[data-dupdel]',v).forEach(b=>b.onclick=()=>dupDeleteDialog(b.dataset.dupdel,b.dataset.dupinto||null));
+}
+function dupDeleteDialog(uid,intoId){
+  const st={into:intoId||null,pv:null,err:'',busy:false};
+  modal({title:'Delete a duplicate profile',cls:'wide',
+    body:'<div id="dd-body"><span class="spin" style="vertical-align:-3px;margin-right:8px"></span>Checking what is on this profile…</div>',
+    footer:'<button class="btn" data-x>Cancel</button><button class="btn bad" id="dd-go" disabled>Delete this profile</button>',
+    onOpen:(m,close)=>{
+      const alive=()=>document.body.contains(m);
+      const paint=()=>{ if(!alive()) return; const pv=st.pv, box=$('#dd-body',m); if(!pv){ return; }
+        const has=dupHas(pv.counts), k=st.into?user(st.into):null, need=!!pv.needs_into, c=pv.counts||{};
+        box.innerHTML='<div class="banner bad" style="margin:0 0 12px"><div style="min-width:0"><b>'+esc(pv.name)+'</b><div class="hint" style="color:inherit">'+esc(pv.email)+(pv.emp_id?' · Emp ID '+esc(pv.emp_id):'')+(pv.active?'':' · switched off')+'</div><div class="hint" style="color:inherit;margin-top:3px" id="dd-has">'+(has.length?'On this profile: '+esc(has.join(' · ')):'Nothing is on this profile.')+'</div></div></div>'+
+          '<label>The person’s correct profile '+(need?'<span style="color:var(--stop)">*</span>':'<span class="hint" style="font-weight:400">optional</span>')+'</label>'+
+          (k?'<div class="filerow" id="dd-into"><div style="min-width:0;flex:1"><b>'+esc(k.name)+'</b><div class="hint">'+esc(k.email||'')+(k.empId?' · Emp ID '+esc(k.empId):'')+'</div></div><button type="button" class="btn sm ghost" id="dd-chg">Change</button></div>':'<div id="dd-pick"></div>')+
+          '<div class="hint" id="dd-what" style="margin-top:6px">'+(k?'Everything listed above moves to <b>'+esc(k.name)+'</b>, with its dates and signatures. '+(Number(c.tasks_doing)?'The giver of each open task is told it is now with the correct profile. ':'')+'Then this profile and its sign-in are deleted.'
+              :need?'This profile has more than tasks on it, so its work has to move to the person’s correct profile. Search and choose it.'
+              :Number(c.tasks_doing)?'Without a correct profile, this one is taken off its '+c.tasks_doing+' open task'+(Number(c.tasks_doing)>1?'s':'')+'. The tasks stay, and each giver is asked to add the person again.':'It will simply be deleted.')+'</div>'+
+          (pv.clash?'<div class="banner hold" style="margin-top:10px" id="dd-clash"><div><b>'+esc(k?k.name:'The correct profile')+' is doing a task that this duplicate gave ('+esc(pv.clash)+').</b><div class="hint" style="color:var(--hold)">One person cannot give a task and be on it. Take them off that task first, then delete.</div></div></div>':'')+
+          '<div style="margin-top:12px"><label for="dd-why">Why is it deleted? (kept in your delete log)</label><input id="dd-why" type="text" maxlength="200" placeholder="e.g. second profile on a wrong email"></div>'+
+          '<div style="margin-top:12px"><label>Your PIN for today</label>'+pinBoxes('dd-pin')+'</div>'+
+          '<div class="hint" style="margin-top:4px">This cannot be undone.</div><div id="dd-err" class="hint" style="color:var(--stop);margin-top:8px">'+esc(st.err)+'</div>';
+        const code=wirePinBoxes(m,'dd-pin',()=>$('#dd-go',m).click()); st.code=code;
+        if($('#dd-chg',box)) $('#dd-chg',box).onclick=()=>{ st.into=null; load1(); };
+        if($('#dd-pick',box)) personPicker($('#dd-pick',box),{placeholder:'Search the correct profile by name or employee ID',exclude:()=>[uid],onPick:id=>{ st.into=id; load1(); }});
+        $('#dd-go',m).disabled=st.busy||!!pv.clash||(need&&!st.into); };
+      const load1=async()=>{ st.err=''; try{ st.pv=await rpc('dup_preview',{p_user:uid,p_into:st.into}); }
+          catch(e){ if(/dup_preview|PGRST202|Could not find/i.test((e.code||'')+' '+(e.message||''))){ DB.dupReady=false; $('#dd-body',m).innerHTML='<div class="banner hold"><div><b>This is not switched on yet.</b><div class="hint" style="color:var(--hold)">Run the latest database script first.</div></div></div>'; return; }
+            st.err=(e.message||'').replace(/^.*?: /,''); if(!st.pv){ $('#dd-body',m).innerHTML='<div class="hint" style="color:var(--stop)">'+esc(st.err)+'</div>'; return; } }
+        paint(); };
+      $('#dd-go',m).onclick=async()=>{ const why=$('#dd-why',m).value.trim(), pin=st.code?st.code():'', err=$('#dd-err',m);
+        if(why.length<4){ err.textContent='Say why this profile is being deleted.'; return; }
+        if(String(pin).length<4){ err.textContent='Enter your PIN.'; return; }
+        st.busy=true; $('#dd-go',m).disabled=true; err.textContent='';
+        try{ const r=await rpc('dup_delete',{p_user:uid,p_into:st.into,p_why:why,p_pin:pin});
+          dupList=null; close(); await load(['people','wtasks']); render(); paintNav();
+          toast(r.name+' deleted.'+(r.into?' Its work is now with '+r.into+'.':'')+(r.told?' '+r.told+' task giver'+(r.told>1?'s':'')+' told.':'')+(r.auth_deleted?'':' The sign-in could not be removed here: delete it in Supabase → Authentication → Users.'),r.auth_deleted?'ok':'bad'); }
+        catch(e){ st.busy=false; $('#dd-go',m).disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
+      load1();
     }});
 }
 /* v188 (157): BEP calculator. A page for the people the super admin ticks. Nothing is saved and nothing is read from
@@ -4285,6 +4360,7 @@ function viewTask(id){
   // the people on it
   if(t.kind!=='personal'){
     html+='<div class="card" style="margin-bottom:14px" id="tk-people"><div style="padding:12px 16px"><b>'+(t.kind==='split'?'Parts':prop?'Who will do it':'Who does it')+'</b>'+(t.kind==='shared'?'<div class="hint">Anyone of them marks it done; the rating is for all of them.</div>':t.kind==='split'?'<div class="hint">Each person submits their own part and is rated separately.</div>':'')+'</div>'+
+      (open&&mine&&t.kind!=='personal'&&!t.people.filter(p=>p.status!=='declined').length?'<div class="banner hold" id="tk-nobody" style="margin:0 16px 12px"><div><b>Nobody is on this task now.</b><div class="hint" style="color:var(--hold)">Use “Add a person” above to give it to the right person. The task and everything written on it are kept.</div></div></div>':'')+
       t.people.map(p=>{ const u=user(p.userId), late=open&&p.status==='open'&&wtLate(t,p);
         const st=p.status==='declined'?'<span class="tag t-bad">Declined</span>':p.status==='submitted'?'<span class="tag t-hold">Marked done</span>':p.status==='accepted'?'<span class="tag t-ok">Accepted</span>':(p.returned?'<span class="tag t-hold">Sent back</span>':(t.status==='open'?'<span class="tag t-wait">Working</span>':prop?'<span class="tag t-wait">Not told yet</span>':''));
         return '<div style="padding:11px 16px;border-top:1px solid var(--line)" data-prow="'+u.id+'"><div class="row" style="gap:10px;align-items:flex-start;flex-wrap:wrap">'+avHTML(u,'sm')+'<div style="min-width:0;flex:1"><b data-person="'+u.id+'" style="cursor:pointer">'+esc(u.name)+'</b> '+st+(p.rating?' '+stars(p.rating):'')+
@@ -4296,7 +4372,7 @@ function viewTask(id){
           (mine&&open&&!prop&&DB.wtRemoveOK!==false?'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto">'+(t.kind==='split'&&p.status==='open'?'<button class="btn sm ghost" data-ppart="'+u.id+'">Change part</button>':'')+(t.people.filter(x=>x.status!=='declined'&&x.userId!==u.id).length?'<button class="btn sm ghost" data-prem="'+u.id+'" style="color:var(--stop)">Remove</button>':'')+'</div>':'')+
           '</div></div>'; }).join('')+
       // v185 (155): people taken off the task — what they had done is kept
-      ((t.removed||[]).length?'<div style="padding:10px 16px;border-top:1px solid var(--line);background:var(--surface-2)" id="tk-removed"><b style="font-size:13px">Removed from this task</b>'+t.removed.map(p=>'<div class="hint" style="margin-top:5px"><b style="color:var(--ink)">'+esc(user(p.userId).name)+'</b>'+(p.part?' · '+esc(p.part):'')+' · '+(p.status==='accepted'?'work accepted'+(p.rating?' '+stars(p.rating):''):p.status==='submitted'?'had marked it done':p.status==='declined'?'had declined':'was working')+(p.submitNote?' · note: '+esc(p.submitNote):'')+'<br>Removed by '+esc(p.by||'the giver')+(p.at?' · '+esc(fmtDT(p.at)):'')+'</div>').join('')+'</div>':'')+'</div>';
+      ((t.removed||[]).length?'<div style="padding:10px 16px;border-top:1px solid var(--line);background:var(--surface-2)" id="tk-removed"><b style="font-size:13px">Removed from this task</b>'+t.removed.map(p=>'<div class="hint" style="margin-top:5px"><b style="color:var(--ink)">'+esc(p.userId?user(p.userId).name:(p.userName||'A deleted profile'))+'</b>'+(p.part?' · '+esc(p.part):'')+' · '+(p.status==='accepted'?'work accepted'+(p.rating?' '+stars(p.rating):''):p.status==='submitted'?'had marked it done':p.status==='declined'?'had declined':'was working')+(p.submitNote?' · note: '+esc(p.submitNote):'')+'<br>Removed by '+esc(p.by||'the giver')+(p.at?' · '+esc(fmtDT(p.at)):'')+'</div>').join('')+'</div>':'')+'</div>';
   }
   // v165 (137): who is kept in loop
   if(t.kind!=='personal'){ const canLoop=(mine||t.madeBy===ME.id)&&(open||prop), L=t.loop||[];
