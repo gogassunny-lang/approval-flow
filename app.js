@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v185';
+const APP_VER='v186';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3918,8 +3918,40 @@ function wtGroupEdit(g,done,start){
         catch(e){ btn.disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
     }});
 }
+/* v186: words in the task details that name people.
+   "keep Rakesh Sharma in loop" (any kind of task) puts the person in Keep in loop; on a split task
+   "Rakesh will check the tanker, Sunny will collect the bills" fills a part for each person.
+   One person found = filled in; several = the person giving the task picks; nobody = the words stay as they are. */
+const SAY_TITLES=/\b(mr|mrs|ms|shri|smt|sir|madam|mam|maam|ji|saab|sahab|sahib|bhai)\b\.?/gi;
+const SAY_JOIN=/^(?:and|also|then|aur|phir|please|pls|plus|but|while|so|ok|okay)$/i;
+const sayNorm=x=>String(x||'').toLowerCase().replace(/ma'am/g,'maam').replace(SAY_TITLES,' ').replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim();
+function sayFind(q,skip){ const n=sayNorm(q); if(n.length<3) return [];
+  const pool=DB.users.filter(u=>u.active&&u.id!==ME.id&&(!skip||skip.indexOf(u.id)<0)), w=n.split(' ');
+  const exact=pool.filter(u=>sayNorm(u.name)===n); if(exact.length) return exact.map(u=>u.id);
+  const whole=pool.filter(u=>{ const uw=sayNorm(u.name).split(' '); return w.every(x=>uw.indexOf(x)>-1); }); if(whole.length) return whole.map(u=>u.id);
+  return pool.filter(u=>{ const uw=sayNorm(u.name).split(' '); return w.every(x=>x.length>=4&&uw.some(y=>y.startsWith(x))); }).map(u=>u.id); }
+const sayTidy=t=>String(t||'').replace(/[ \t]{2,}/g,' ').replace(/\s+([.,;])/g,'$1').replace(/(^|\n)[ \t]*[.,;]+[ \t]*/g,'$1').replace(/([.,;])\s*[.,;]+/g,'$1').replace(/^[\s]+|[\s]+$/g,'').replace(/[,;]$/,'');
+function sayLoop(text,skip){ let t=String(text||''); const hits=[], miss=[];
+  const take=(names,whole)=>{ const found=[]; for(const nm of names){ const ids=sayFind(nm,skip); if(!ids.length){ miss.push(nm.trim()); return whole; } found.push({q:nm.trim(),ids}); } found.forEach(f=>hits.push(f)); return ' '; };
+  t=t.replace(/(?:\b(?:and|also|please|pls)\s+)*\bkeep\s+([^.;\n]{2,90}?)\s+in\s+(?:the\s+)?loop\b[ \t]*[.,;]?/gi,(whole,names)=>take(names.split(/\s*(?:,|&|\band\b|\baur\b)\s*/i).filter(x=>sayNorm(x).length>=3),whole));
+  t=t.replace(/((?:[A-Za-z.']+[ \t]+){0,3}[A-Za-z.']+)[ \t]+ko[ \t]+(?:bhi[ \t]+)?loop[ \t]+(?:me|mein|mai|main|mei)[ \t]+(?:rakh\w*|daal\w*|dal\w*|kar\w*)\b(?:[ \t]+(?:hai|he|do|dena|dijiye|lena))?[ \t]*[.,;]?/gi,(whole,before)=>{
+    const w=before.trim().split(/\s+/); for(let k=0;k<w.length;k++){ const q=w.slice(k).join(' '); if(SAY_JOIN.test(w[k])) continue; const ids=sayFind(q,skip); if(ids.length){ hits.push({q,ids}); return (k?w.slice(0,k).join(' ')+' ':' '); } }
+    miss.push(w.slice(-2).join(' ')); return whole; });
+  return {text:hits.length?sayTidy(t):String(text||''),hits,miss}; }
+function sayParts(text,skip){ const t=String(text||''), starts=[]; const MK=/\b(?:will|shall|should|must|has to|have to|needs to|need to|is to|ko)\b|:/gi; let m;
+  while((m=MK.exec(t))){ if(/^ko$/i.test(m[0])&&/^\s*(?:bhi\s+)?loop\b/i.test(t.slice(MK.lastIndex))) continue;
+    const from=Math.max(t.lastIndexOf('.',m.index-1),t.lastIndexOf(';',m.index-1),t.lastIndexOf('\n',m.index-1),t.lastIndexOf(',',m.index-1))+1, head=t.slice(from,m.index);
+    const w=[]; head.replace(/\S+/g,(x,i)=>{ w.push({x,i:from+i}); return x; }); const last=w.slice(-4);
+    for(let k=0;k<last.length;k++){ if(SAY_JOIN.test(last[k].x)) continue; const q=last.slice(k).map(o=>o.x).join(' '), ids=sayFind(q,skip); if(ids.length){ starts.push({a:last[k].i,b:MK.lastIndex,q,ids}); break; } } }
+  if(!starts.length) return {text:t,parts:[]};
+  const parts=[]; let out='', pos=0;
+  starts.forEach((st,i)=>{ if(st.a<pos) return; const end=i+1<starts.length?starts[i+1].a:t.length;
+    let part=t.slice(st.b,end).replace(/[\s,;.]*(?:\b(?:and|aur|then|phir|also)\b)?[\s,;.]*$/i,'').replace(/^[\s:,-]+/,'').trim();
+    if(part.length<2) return; out+=t.slice(pos,st.a); pos=end; parts.push({q:st.q,ids:st.ids,part:part.slice(0,300)}); });
+  out+=t.slice(pos);
+  return {text:parts.length?sayTidy(out.replace(/[\s,;]*(?:\b(?:and|aur|then|phir|also)\b)?[\s,;]*$/i,'')):t,parts}; }
 function wtNewDialog(pre){
-  const d={kind:(pre&&pre.kind)||'single',owner:null,loop:[],wa:{n:1,t1:'10:00',t2:'16:00'},people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:'',time:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||'',time:''}),files:[]};
+  const d={kind:(pre&&pre.kind)||'single',owner:null,loop:((pre&&pre.loop)||[]).slice(),ask:[],miss:[],wa:{n:1,t1:'10:00',t2:'16:00'},people:((pre&&pre.people)||[]).map(x=>typeof x==='string'?{id:x,part:'',due:'',time:''}:{id:x.id,part:x.part||'',due:x.due_on||x.due||'',time:''}),files:[]};
   const KINDS=[['personal','For me'],['single','One person'],['shared','Shared'],['split','Split']];
   const HELP={personal:'A to-do for yourself.',single:'One person does it and presses Done. You accept and rate.',shared:'Given to several people together. Anyone of them presses Done and it is done for all. You give one rating, for all of them.',split:'One task with parts. Each person does and submits their own part, and you rate each person separately.'};
   modal({title:'New task',
@@ -3928,8 +3960,9 @@ function wtNewDialog(pre){
         (askSpeech()?'<select class="vmic-lang" title="Language you will speak" aria-label="Language you will speak" style="width:auto;padding:3px 8px;font-size:12.5px;margin-left:auto">'+ASK_LANG.map(l=>'<option value="'+l[0]+'" '+(askLang()===l[0]?'selected':'')+'>'+l[1]+'</option>').join('')+'</select>':'')+voiceBtnHTML('nt-title').replace('margin-left:auto','')+'</div>'+
       '<input id="nt-title" type="text" maxlength="200" placeholder="What has to be done" autocomplete="off">'+
       '<div class="row" style="gap:8px;align-items:center;margin:10px 0 5px"><label for="nt-det" style="margin:0">Details (optional)</label>'+voiceBtnHTML('nt-det')+'</div>'+
-      '<textarea id="nt-det" rows="2" maxlength="4000"></textarea>'+
+      '<textarea id="nt-det" rows="2" maxlength="4000"></textarea><div id="nt-ask"></div>'+
       (askSpeech()?'<div class="hint" style="margin-top:4px">Tap Speak and talk. It keeps listening until you tap Stop. You can correct the words by hand.</div>':'<div class="hint" style="margin-top:4px">To speak instead of typing here, use the mic key on your phone keyboard.</div>')+
+      '<div class="hint" id="nt-sayhint" style="margin-top:4px">Say or type “keep (name) in loop” to add a person to Keep in loop. On a Split task, “(name) will (their part)” fills the parts.</div>'+
       '<div class="grid g2" style="gap:12px;margin-top:10px"><div><label for="nt-due" id="nt-duel">Due date</label><input id="nt-due" type="date" min="'+esc(DAY())+'"></div><div><label for="nt-time">Due time <span class="hint" style="font-weight:400">optional</span></label><input id="nt-time" type="time"></div></div>'+
       '<div class="hint" style="margin-top:4px">With a time, the task is due at that time. Without one, by the end of that day.</div>'+
       '<div style="margin-top:10px"><label for="nt-pri">Priority</label><select id="nt-pri"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></div>'+
@@ -3945,13 +3978,39 @@ function wtNewDialog(pre){
         const none=d.people.filter(x=>waNoNum(x.id)).map(x=>user(x.id).name);
         wn.textContent=none.length?'No WhatsApp number for '+none.join(', ')+': the task is given, the WhatsApp message is not sent.':''; };
       const keep=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); };
+      // v186: put a named person where the words said — Keep in loop, or a part of a split task
+      const sayApply=(kind,id,part)=>{ if(!id||id===ME.id||id===d.owner) return '';
+        if(kind==='loop'){ if(d.loop.indexOf(id)>-1||d.people.some(x=>x.id===id)) return ''; d.loop.push(id); return user(id).name+' kept in loop'; }
+        const li=d.loop.indexOf(id); if(li>-1) d.loop.splice(li,1);
+        const ex=d.people.find(x=>x.id===id); if(ex) ex.part=part; else d.people.push({id,part,due:'',time:''}); return 'part filled for '+user(id).name; };
+      let sayBusy=false, sayT=null;
+      const sayRun=()=>{ clearTimeout(sayT); const el=$('#nt-det',m); if(!el||sayBusy||d.kind==='personal'||!document.body.contains(m)) return false;
+        keep(); const skip=d.owner?[d.owner]:[]; let txt=el.value; const done=[], n0=d.ask.length, hadMiss=d.miss.length;
+        const L=sayLoop(txt,skip); txt=L.text; d.miss=L.miss.slice(0,4);
+        L.hits.forEach(h=>{ if(h.ids.length===1){ const r=sayApply('loop',h.ids[0]); if(r) done.push(r); } else d.ask.push({kind:'loop',q:h.q,ids:h.ids.slice(0,8)}); });
+        if(d.kind==='split'){ const S=sayParts(txt,skip); txt=S.text;
+          S.parts.forEach(p=>{ if(p.ids.length===1){ const r=sayApply('part',p.ids[0],p.part); if(r) done.push(r); } else d.ask.push({kind:'part',q:p.q,ids:p.ids.slice(0,8),part:p.part}); }); }
+        const changed=txt!==el.value;
+        if(changed){ sayBusy=true; el.value=txt; try{ el.setSelectionRange(txt.length,txt.length); }catch(_){} sayBusy=false;
+          if(VOICE.want&&VOICE.el===el){ VOICE.pre=txt; VOICE.post=''; VOICE.fin=''; VOICE.drop=VOICE.len; } }      // the mic goes on from the tidied text
+        if(changed||d.ask.length!==n0||d.miss.length!==hadMiss) paint();
+        if(done.length) toast(done.join(' · ')+'.','ok');
+        return changed||d.ask.length!==n0; };
+      { const el=$('#nt-det',m); el.addEventListener('input',()=>{ if(sayBusy) return; clearTimeout(sayT); sayT=setTimeout(sayRun,1500); }); el.addEventListener('blur',()=>{ if(!(VOICE.want&&VOICE.el===el)) setTimeout(sayRun,120); }); }
       const paint=()=>{
         $('#nt-kind',m).innerHTML=KINDS.map(k=>'<button type="button" data-k="'+k[0]+'" class="'+(d.kind===k[0]?'on':'')+'">'+k[1]+'</button>').join('');
-        $$('#nt-kind button',m).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.kind=b.dataset.k; if(d.kind==='single'&&d.people.length>1) d.people=d.people.slice(0,1); paint(); });
+        $$('#nt-kind button',m).forEach(b=>b.onclick=()=>{ $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; }); d.kind=b.dataset.k; if(d.kind==='single'&&d.people.length>1) d.people=d.people.slice(0,1); paint(); if(d.kind==='split') sayRun(); });
         $('#nt-help',m).textContent=HELP[d.kind]; $('#nt-duel',m).textContent=d.kind==='personal'?'Due date (optional)':'Due date';
-        const pm=$('#nt-people',m), om=$('#nt-owner',m), lm=$('#nt-loop',m), gm=$('#nt-groups',m);
-        waPaint();
-        if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; lm.innerHTML=''; gm.innerHTML=''; d.owner=null; d.loop=[]; $('#nt-go',m).textContent='Create task'; return; }
+        const pm=$('#nt-people',m), om=$('#nt-owner',m), lm=$('#nt-loop',m), gm=$('#nt-groups',m), am=$('#nt-ask',m);
+        waPaint(); $('#nt-sayhint',m).style.display=d.kind==='personal'?'none':'';
+        if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; lm.innerHTML=''; gm.innerHTML=''; am.innerHTML=''; d.ask=[]; d.miss=[]; d.owner=null; d.loop=[]; $('#nt-go',m).textContent='Create task'; return; }
+        // v186: a name that fits several people — the giver picks; SETU never guesses
+        am.innerHTML=d.ask.map((a,i)=>'<div class="banner hold" style="margin-top:8px" data-ask="'+i+'"><div style="min-width:0"><b>Which “'+esc(a.q)+'”'+(a.kind==='loop'?' to keep in loop?':' for the part “'+esc(a.part)+'”?')+'</b><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">'+
+            a.ids.map(id=>'<button type="button" class="btn sm" data-askpick="'+i+'" data-u="'+id+'">'+esc(user(id).name)+(user(id).dept||user(id).role?' <span class="hint" style="margin:0">· '+esc([user(id).role,user(id).dept].filter(Boolean).join(' · '))+'</span>':'')+'</button>').join('')+
+            '<button type="button" class="btn sm ghost" data-askno="'+i+'">None of these</button></div></div></div>').join('')+
+          (d.miss.length?'<div class="hint" id="nt-miss" style="margin-top:6px;color:var(--hold)">Could not find '+d.miss.map(x=>'“'+esc(x)+'”').join(', ')+' in SETU. The words are left as they are; pick the person below.</div>':'');
+        $$('[data-askpick]',am).forEach(b=>b.onclick=()=>{ keep(); const a=d.ask.splice(+b.dataset.askpick,1)[0]; if(a) sayApply(a.kind,b.dataset.u,a.part); paint(); });
+        $$('[data-askno]',am).forEach(b=>b.onclick=()=>{ keep(); d.ask.splice(+b.dataset.askno,1); paint(); });
         // v175 (145): my groups — one tap puts the group's people in; they can still be changed below
         const GL=Array.isArray(DB.wtGroups)?DB.wtGroups:[];
         gm.innerHTML=GL.length?'<label>My groups <span class="hint" style="font-weight:400">tap one to fill in its people</span></label><div style="display:flex;gap:6px;flex-wrap:wrap">'+GL.map(g=>'<button type="button" class="btn sm" data-ntg="'+esc(g.id)+'">👥 '+esc(g.name)+' <span class="hint" style="margin:0">'+wtGroupLive(g).length+'</span></button>').join('')+'</div>':'';
@@ -3988,6 +4047,8 @@ function wtNewDialog(pre){
       if(!Array.isArray(DB.wtGroups)&&DB.wtGroups!==false) loadWtGroups().then(()=>{ if(document.body.contains(m)&&Array.isArray(DB.wtGroups)&&DB.wtGroups.length){ keep(); paint(); } });
       if(pre){ if(pre.title) $('#nt-title',m).value=pre.title; if(pre.details) $('#nt-det',m).value=pre.details; if(pre.due_on) $('#nt-due',m).value=pre.due_on; if(pre.priority) $('#nt-pri',m).value=pre.priority; }
       $('#nt-go',m).onclick=async()=>{ voiceStop(); const err=$('#nt-err',m); err.textContent='';
+        if(sayRun()){ err.textContent='People were filled in from your words. Check them, then press the button again.'; return; }      // v186
+        if(d.ask.length){ err.textContent='Choose the right person above, or tap “None of these”.'; return; }
         $$('.nt-part',m).forEach(i=>{ d.people[+i.dataset.i].part=i.value; }); $$('.nt-pdue',m).forEach(i=>{ d.people[+i.dataset.i].due=i.value; }); $$('.nt-ptime',m).forEach(i=>{ d.people[+i.dataset.i].time=i.value; });
         const people=d.kind==='personal'?null:d.people.map(x=>{ const o={user_id:x.id,part:x.part,due_on:x.due||''}; if(x.time&&x.due) o.due_time=x.time; return o; });
         if(d.kind==='split'&&d.people.some(x=>x.time&&!x.due)){ err.textContent='A part\'s own time needs its own date. Give the date, or clear the time.'; return; }
