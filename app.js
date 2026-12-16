@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v186';
+const APP_VER='v187';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -248,7 +248,7 @@ async function loadPeople(){
   DB.profReqs=opt(8).map(q=>({id:q.id,userId:q.user_id,field:q.field,oldValue:q.old_value||'',newValue:q.new_value||'',reason:q.reason||'',status:q.status,decidedName:q.decided_name||'',note:q.note||'',createdAt:ts(q.created_at)}));
   DB.hierSug=opt(9).map(g=>({id:g.id,personId:g.person_id,seniorId:g.senior_id,byUser:g.by_user,status:g.status,createdAt:ts(g.created_at)}));
   DB.org=opt(10)[0]||{hier_compulsory:false}; DB.orgReady=!!(r[10]&&!r[10].error); DB.aiReady=DB.orgReady&&typeof DB.org.ai_enabled==='boolean'; DB.numReady=!!(r[11]&&!r[11].error);
-  DB.users=prof.map(p=>({id:p.id,name:p.name,email:p.email,empId:p.emp_id||'',role:p.role||'',phone:p.phone||'',photo:p.photo||'',location:p.location||'',handles:p.handles||'',hierFinal:!!p.hier_final,noSenior:!!p.no_senior,aiOn:!!p.ai_on,canRecord:!!p.can_record,joinedOn:p.joined_on||'',division:p.division||'',dept:p.dept||'',assistsId:p.assists_id||null,
+  DB.users=prof.map(p=>({id:p.id,name:p.name,email:p.email,empId:p.emp_id||'',role:p.role||'',phone:p.phone||'',photo:p.photo||'',location:p.location||'',handles:p.handles||'',hierFinal:!!p.hier_final,noSenior:!!p.no_senior,aiOn:!!p.ai_on,canRecord:!!p.can_record,voiceTask:!!p.voice_task,joinedOn:p.joined_on||'',division:p.division||'',dept:p.dept||'',assistsId:p.assists_id||null,
     admin:p.is_admin,owner:!!p.is_owner,manager:p.is_manager,seeAll:p.see_all,gateman:!!p.gateman,gateOnly:!!p.gate_only,hrHead:!!p.hr_head,active:p.active,mustChange:!!p.must_change_password,pages:Array.isArray(p.pages)?p.pages:null,
     canCreateUsers:!!p.can_create_users,canManageUsers:!!p.can_manage_users,unit:p.unit||'',deptsVisible:Array.isArray(p.depts_visible)?p.depts_visible:[],garudaAccess:!!p.garuda_access,garudaStore:!!p.garuda_store,garudaSite:!!p.garuda_site,cngPo:!!p.cng_po,cngIndent:!!p.cng_indent,canReq:p.can_requisition!==false,garudaPages:Array.isArray(p.garuda_pages)?p.garuda_pages:null,reqAccounts:!!p.req_accounts,
     managerId:p.manager_id,managerConfirmed:p.manager_confirmed,pinDate:p.pin_date,
@@ -3821,12 +3821,13 @@ function viewWTasks(){
   else if(wtTab==='others') body='<p class="hint" style="margin:0 0 8px">Open tasks where you were mentioned, and of the people below you'+(ME.admin||ME.owner?' and, as an admin, everyone':'')+'. You can read and comment.</p><div class="card">'+others.slice(0,150).map(wtRow).join('')+'</div>';
   else if(wtTab==='all') body=viewWtAll();
   else body='<div class="card">'+(closed.length?closed.slice(0,100).map(wtRow).join(''):empty('Nothing closed yet','Accepted and cancelled tasks of the last 45 days are listed here, with the rating.'))+'</div>';
-  return '<div id="wt-root"><div class="row" style="gap:10px;margin-bottom:12px;flex-wrap:wrap"><button class="btn primary" id="wt-new">＋ New task</button>'+(DB.wtGroups!==false?'<button class="btn" id="wt-groups">👥 Groups'+(Array.isArray(DB.wtGroups)&&DB.wtGroups.length?' ('+DB.wtGroups.length+')':'')+'</button>':'')+'</div>'+
+  return '<div id="wt-root"><div class="row" style="gap:10px;margin-bottom:12px;flex-wrap:wrap"><button class="btn primary" id="wt-new">＋ New task</button>'+(vnMay()?'<button class="btn" id="wt-vnote">🎙 From a recording</button>':'')+(DB.wtGroups!==false?'<button class="btn" id="wt-groups">👥 Groups'+(Array.isArray(DB.wtGroups)&&DB.wtGroups.length?' ('+DB.wtGroups.length+')':'')+'</button>':'')+'</div>'+
     '<div class="seg" style="margin-bottom:12px;flex-wrap:wrap">'+tab('todo','To do',todo.length+leg)+tab('given','Given by me',given.length)+tab('rate','Needs me',needs.length)+tab('done','Done',0)+(inloop.length?tab('loop','In loop',inloop.length):'')+(others.length?tab('others','Team',others.length):'')+(ME.owner&&DB.ownReady?tab('all','All tasks',0):'')+'</div>'+body+'</div>';
 }
 function wireTasks(v){
   if(!$('#wt-root',v)) return;
   $('#wt-new',v).onclick=()=>wtNewDialog();
+  if($('#wt-vnote',v)) $('#wt-vnote',v).onclick=()=>vnDialog();
   if($('#wt-groups',v)) $('#wt-groups',v).onclick=()=>wtGroupsDialog();
   if(DB.wtGroups===undefined) loadWtGroups().then(()=>{ if(ROUTE.name==='tasks'&&!$('.veil')&&!typingInView()) render(); });
   $$('[data-wttab]',v).forEach(b=>b.onclick=()=>{ wtTab=b.dataset.wttab; if(wtTab==='all'){ DB.wtAll=null; wtDelSel.clear(); } render(); });
@@ -3918,6 +3919,77 @@ function wtGroupEdit(g,done,start){
         catch(e){ btn.disabled=false; err.textContent=(e.message||'').replace(/^.*?: /,''); } };
     }});
 }
+/* v187 (156): tasks from a recording. The person uploads a voice recording (up to 10 minutes); the ask-setu function has
+   Gemini write it down and list the tasks it hears; each suggestion opens the New task form filled in. Nothing is
+   created until the form is saved. The audio is deleted once the text is made. DB.vnReady false = migration 156 not run. */
+const vnMay=()=>!!(ME&&DB.vnReady!==false&&(ME.owner||ME.voiceTask));
+const VN_MAX_MB=12, VN_MAX_SECS=600;
+const vnMap=n=>({id:n.id,status:n.status,text:n.text||'',tasks:Array.isArray(n.tasks)?n.tasks:[],error:n.error||'',secs:n.secs||0,at:ts(n.created_at),path:n.path,audioGone:!!n.audio_gone_at});
+async function vnLoad(){ const r=await SB.rpc('vn_list'); if(r.error){ if(/PGRST202|42883|could not find|does not exist/i.test((r.error.code||'')+' '+(r.error.message||''))) DB.vnReady=false; DB.vnotes=[]; return; } DB.vnReady=true; DB.vnotes=(r.data||[]).map(vnMap); }
+function vnDialog(openId){
+  const st={busy:'',err:'',open:openId||null};
+  modal({title:'Tasks from a recording',cls:'wide',
+    body:'<div id="vn-body"></div>',footer:'<button class="btn" data-x>Close</button>',
+    onOpen:(m,close)=>{
+      const alive=()=>document.body.contains(m);
+      const taskCard=(n,t,i)=>'<div class="filerow" style="align-items:flex-start;flex-wrap:wrap" data-vnt="'+i+'"><div style="min-width:0;flex:1"><b>'+esc(t.title)+'</b> <span class="tag t-wait">'+esc(WT_KIND[t.kind]||t.kind)+'</span>'+(t.priority==='high'?' <span class="tag t-bad">High</span>':'')+
+          (t.details?'<div class="hint" style="margin-top:2px">'+esc(t.details)+'</div>':'')+
+          ((t.people||[]).length?'<div class="hint" style="margin-top:2px">For: '+t.people.map(p=>'<b style="color:var(--ink)">'+esc(p.name)+'</b>'+(p.part?' ('+esc(p.part)+')':'')).join(', ')+'</div>':'')+
+          ((t.loop||[]).length?'<div class="hint">Keep in loop: '+t.loop.map(esc).join(', ')+'</div>':'')+(t.due_on?'<div class="hint">Due '+esc(dOn(t.due_on))+'</div>':'')+'</div>'+
+          '<button type="button" class="btn sm primary" data-vnmk="'+i+'">Create task</button></div>';
+      const paint=()=>{ if(!alive()) return; const L=DB.vnotes||[], n=st.open?L.find(x=>x.id===st.open):null, box=$('#vn-body',m);
+        let h='';
+        if(DB.vnReady===false){ box.innerHTML='<div class="banner hold"><div><b>This is not switched on yet.</b><div class="hint" style="color:var(--hold)">The super admin has to run the latest database script.</div></div></div>'; return; }
+        if(n&&n.status==='done'){
+          h+='<button type="button" class="btn sm ghost" id="vn-back" style="padding-left:0;margin-bottom:8px">← Another recording</button>'+
+            (n.tasks.length?'<p class="hint" style="margin:0 0 8px">SETU found '+n.tasks.length+' task'+(n.tasks.length>1?'s':'')+' in this recording. Each button opens the New task form filled in; check it and save. Nothing is created until you do.</p><div id="vn-tasks">'+n.tasks.map((t,i)=>taskCard(n,t,i)).join('')+'</div>'
+              :'<div class="banner hold" id="vn-none"><div><b>No task was found in this recording.</b><div class="hint" style="color:var(--hold)">The text is below. You can still make a task from it by hand.</div></div></div>')+
+            '<div style="margin-top:12px"><label>What was said</label><div class="sheet" id="vn-text" style="white-space:pre-wrap;max-height:220px;overflow:auto;font-size:13.5px">'+(n.text?esc(n.text):'<i>Nothing could be heard.</i>')+'</div></div>'+
+            (n.text?'<button type="button" class="btn sm" id="vn-plain" style="margin-top:8px">Make one task from this text</button>':'')+
+            '<div class="hint" style="margin-top:10px">The recording itself has been deleted. This text stays in your list for 30 days.</div>';
+        } else {
+          h+='<p class="hint" style="margin:0 0 10px">Upload a voice recording of up to 10 minutes (at most '+VN_MAX_MB+' MB). It is sent to Google Gemini to be written down, and SETU lists the tasks it hears for you to check. The recording is deleted once the text is made.</p>'+
+            (st.busy?'<div class="banner" id="vn-busy"><div><span class="spin" style="vertical-align:-3px;margin-right:8px"></span><b>'+esc(st.busy)+'</b><div class="hint">Keep this box open. A long recording can take a minute or two.</div></div></div>'
+              :'<label class="btn primary" style="display:inline-block;cursor:pointer">Choose a recording<input type="file" id="vn-file" accept="audio/*,.m4a,.mp3,.ogg,.opus,.wav,.aac,.webm,.amr" style="display:none"></label>')+
+            (st.err?'<div class="hint" id="vn-err" style="color:var(--stop);margin-top:8px">'+esc(st.err)+'</div>':'')+
+            (L.length?'<div style="margin-top:16px"><label>Your recordings — last 30 days</label>'+L.map(x=>'<div class="filerow" data-vnopen="'+x.id+'" style="cursor:'+(x.status==='done'?'pointer':'default')+'"><div style="min-width:0;flex:1"><b>'+esc(fmtDT(x.at))+'</b>'+
+                '<div class="hint">'+(x.status==='done'?(x.tasks.length?x.tasks.length+' task'+(x.tasks.length>1?'s':'')+' found: '+esc(x.tasks.map(t=>t.title).join(' · ').slice(0,120)):'No task found')+(x.text?' — '+esc(x.text.slice(0,70))+(x.text.length>70?'…':''):''):x.status==='failed'?'<span style="color:var(--stop)">Could not be written down: '+esc(x.error)+'</span>':'Not finished')+'</div></div>'+
+                (x.status==='done'?'<span class="hint">Open ›</span>':x.status!=='done'&&!x.audioGone&&!st.busy?'<button type="button" class="btn sm" data-vnretry="'+x.id+'">Try again</button>':'')+'</div>').join('')+'</div>':'');
+        }
+        box.innerHTML=h;
+        if($('#vn-back',box)) $('#vn-back',box).onclick=()=>{ st.open=null; paint(); };
+        const mk=pre=>{ closeThen(close,()=>wtNewDialog(pre)); };
+        $$('[data-vnmk]',box).forEach(b=>b.onclick=()=>{ const t=n.tasks[+b.dataset.vnmk]; mk({kind:t.kind,title:t.title,details:t.details,due_on:t.due_on,priority:t.priority,say:{people:t.people||[],loop:t.loop||[]}}); });
+        if($('#vn-plain',box)) $('#vn-plain',box).onclick=()=>mk({kind:'single',title:'',details:n.text.slice(0,4000)});
+        $$('[data-vnopen]',box).forEach(r=>r.onclick=e=>{ if(e.target.closest('[data-vnretry]')) return; const x=L.find(y=>y.id===r.dataset.vnopen); if(x&&x.status==='done'){ st.open=x.id; paint(); } });
+        $$('[data-vnretry]',box).forEach(b=>b.onclick=()=>run(b.dataset.vnretry));
+        const fi=$('#vn-file',box); if(fi) fi.onchange=()=>{ const f=fi.files&&fi.files[0]; if(f) take(f); };
+      };
+      // have the function write one recording down; delete the audio afterwards if the function could not
+      const run=async id=>{ st.busy='SETU is listening to the recording…'; st.err=''; paint();
+        let d=await mtFn({vnote:{id}});
+        if(!d.ok&&d.retry){ await new Promise(r=>setTimeout(r,4000)); d=await mtFn({vnote:{id}}); }
+        await vnLoad(); const n=(DB.vnotes||[]).find(x=>x.id===id);
+        if(n&&n.status==='done'&&!n.audioGone){ try{ const rm=await SB.storage.from('documents').remove([n.path]); if(!rm.error) await SB.rpc('vn_audio_gone',{p_note:id}); }catch(_){} }
+        st.busy=''; if(n&&n.status==='done'){ st.open=id; } else st.err=(d&&d.message)||'The recording could not be written down. Please try again.';
+        paint(); };
+      const take=async f=>{ st.err='';
+        const ext=(String(f.name||'').split('.').pop()||'').toLowerCase(), mime=({m4a:'audio/mp4',mp4:'audio/mp4',mp3:'audio/mpeg',ogg:'audio/ogg',opus:'audio/ogg',oga:'audio/ogg',wav:'audio/wav',aac:'audio/aac',webm:'audio/webm',amr:'audio/amr'})[ext]||(/^audio\//.test(f.type||'')?f.type.split(';')[0]:'');
+        if(!mime){ st.err='That file is not an audio recording. Choose an audio file (m4a, mp3, ogg, opus, wav).'; return paint(); }
+        if(mime==='audio/amr'){ st.err='This kind of recording (.amr) cannot be read. Save or share it as m4a or mp3 and try again.'; return paint(); }
+        if(f.size>VN_MAX_MB*1048576){ st.err='The recording is '+kb(f.size)+'. The limit is '+VN_MAX_MB+' MB (about 10 minutes). Send a shorter one.'; return paint(); }
+        st.busy='Checking the recording…'; paint();
+        const secs=await mtAudioSecs(f);
+        if(secs>VN_MAX_SECS+15){ st.busy=''; st.err='The recording is '+Math.round(secs/60)+' minutes long. The limit is 10 minutes.'; return paint(); }
+        st.busy='Uploading the recording…'; paint();
+        const path=ME.id+'/vnote-'+Date.now()+'-'+Math.random().toString(36).slice(2,8)+'.'+(ext&&/^[a-z0-9]{2,5}$/.test(ext)?ext:'m4a');
+        try{ const up=await SB.storage.from('documents').upload(path,f,{contentType:mime,upsert:false}); if(up.error) throw up.error;
+          const id=await rpc('vn_start',{p_path:path,p_mime:mime,p_secs:secs||0,p_bytes:f.size});
+          await run(id); }
+        catch(e){ try{ await SB.storage.from('documents').remove([path]); }catch(_){} st.busy=''; st.err=String((e&&e.message)||e).replace(/^.*?: /,''); paint(); } };
+      paint(); vnLoad().then(paint);
+    }});
+}
 /* v186: words in the task details that name people.
    "keep Rakesh Sharma in loop" (any kind of task) puts the person in Keep in loop; on a split task
    "Rakesh will check the tanker, Sunny will collect the bills" fills a part for each person.
@@ -3982,7 +4054,8 @@ function wtNewDialog(pre){
       const sayApply=(kind,id,part)=>{ if(!id||id===ME.id||id===d.owner) return '';
         if(kind==='loop'){ if(d.loop.indexOf(id)>-1||d.people.some(x=>x.id===id)) return ''; d.loop.push(id); return user(id).name+' kept in loop'; }
         const li=d.loop.indexOf(id); if(li>-1) d.loop.splice(li,1);
-        const ex=d.people.find(x=>x.id===id); if(ex) ex.part=part; else d.people.push({id,part,due:'',time:''}); return 'part filled for '+user(id).name; };
+        const ex=d.people.find(x=>x.id===id); if(ex){ if(kind==='part') ex.part=part; } else { if(d.kind==='single'&&d.people.length) d.kind='shared'; d.people.push({id,part:kind==='part'?(part||''):'',due:'',time:''}); }
+        return (kind==='part'?'part filled for ':'added ')+user(id).name; };
       let sayBusy=false, sayT=null;
       const sayRun=()=>{ clearTimeout(sayT); const el=$('#nt-det',m); if(!el||sayBusy||d.kind==='personal'||!document.body.contains(m)) return false;
         keep(); const skip=d.owner?[d.owner]:[]; let txt=el.value; const done=[], n0=d.ask.length, hadMiss=d.miss.length;
@@ -4005,7 +4078,7 @@ function wtNewDialog(pre){
         waPaint(); $('#nt-sayhint',m).style.display=d.kind==='personal'?'none':'';
         if(d.kind==='personal'){ pm.innerHTML=''; om.innerHTML=''; lm.innerHTML=''; gm.innerHTML=''; am.innerHTML=''; d.ask=[]; d.miss=[]; d.owner=null; d.loop=[]; $('#nt-go',m).textContent='Create task'; return; }
         // v186: a name that fits several people — the giver picks; SETU never guesses
-        am.innerHTML=d.ask.map((a,i)=>'<div class="banner hold" style="margin-top:8px" data-ask="'+i+'"><div style="min-width:0"><b>Which “'+esc(a.q)+'”'+(a.kind==='loop'?' to keep in loop?':' for the part “'+esc(a.part)+'”?')+'</b><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">'+
+        am.innerHTML=d.ask.map((a,i)=>'<div class="banner hold" style="margin-top:8px" data-ask="'+i+'"><div style="min-width:0"><b>Which “'+esc(a.q)+'”'+(a.kind==='loop'?' to keep in loop?':a.kind==='doer'||!a.part?' is to do it?':' for the part “'+esc(a.part)+'”?')+'</b><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">'+
             a.ids.map(id=>'<button type="button" class="btn sm" data-askpick="'+i+'" data-u="'+id+'">'+esc(user(id).name)+(user(id).dept||user(id).role?' <span class="hint" style="margin:0">· '+esc([user(id).role,user(id).dept].filter(Boolean).join(' · '))+'</span>':'')+'</button>').join('')+
             '<button type="button" class="btn sm ghost" data-askno="'+i+'">None of these</button></div></div></div>').join('')+
           (d.miss.length?'<div class="hint" id="nt-miss" style="margin-top:6px;color:var(--hold)">Could not find '+d.miss.map(x=>'“'+esc(x)+'”').join(', ')+' in SETU. The words are left as they are; pick the person below.</div>':'');
@@ -4043,6 +4116,11 @@ function wtNewDialog(pre){
         $$('[data-lrm]',lm).forEach(b=>b.onclick=()=>{ keep(); d.loop.splice(+b.dataset.lrm,1); paint(); });
         personPicker($('#nt-lpick',lm),{placeholder:'Search a person to keep in loop',exclude:()=>[ME.id].concat(d.owner?[d.owner]:[]).concat(d.people.map(x=>x.id)).concat(d.loop),onPick:id=>{ keep(); d.loop.push(id); paint(); }});
       };
+      // v187 (156): a suggestion from a recording comes with names as they were spoken — place them the same careful way
+      if(pre&&pre.say&&d.kind!=='personal'){ const miss=[];
+        (pre.say.people||[]).forEach(x=>{ const ids=sayFind(x.name); if(ids.length===1){ if(d.kind==='single'&&d.people.length) return; sayApply('part',ids[0],d.kind==='split'?(x.part||''):''); } else if(ids.length>1) d.ask.push({kind:d.kind==='split'?'part':'doer',q:x.name,ids:ids.slice(0,8),part:x.part||''}); else miss.push(x.name); });
+        (pre.say.loop||[]).forEach(nm=>{ const ids=sayFind(nm); if(ids.length===1) sayApply('loop',ids[0]); else if(ids.length>1) d.ask.push({kind:'loop',q:nm,ids:ids.slice(0,8)}); else miss.push(nm); });
+        d.miss=miss.slice(0,6); }
       paint(); if(DB.wa===undefined) loadWaState().then(()=>{ if(document.body.contains(m)) waPaint(); });
       if(!Array.isArray(DB.wtGroups)&&DB.wtGroups!==false) loadWtGroups().then(()=>{ if(document.body.contains(m)&&Array.isArray(DB.wtGroups)&&DB.wtGroups.length){ keep(); paint(); } });
       if(pre){ if(pre.title) $('#nt-title',m).value=pre.title; if(pre.details) $('#nt-det',m).value=pre.details; if(pre.due_on) $('#nt-due',m).value=pre.due_on; if(pre.priority) $('#nt-pri',m).value=pre.priority; }
@@ -4794,6 +4872,11 @@ function viewOrgMeet(){
   html+='<div class="card" style="margin-bottom:14px"><div class="row" style="padding:12px 16px;gap:10px"><div style="flex:1"><b>Who can record meetings</b><div class="hint">You always can. Add or remove people here.</div></div><span class="tag t-prog">'+on.length+'</span></div>'+
     '<div style="padding:0 16px 12px"><div id="om-add"></div></div>'+
     (on.length?on.map(u=>'<div class="filerow" style="border-top:1px solid var(--line);border-radius:0;padding:10px 16px"><div style="min-width:0;flex:1"><b data-person="'+u.id+'" style="cursor:pointer">'+esc(u.name)+'</b><div class="hint">'+esc(u.role||'')+(u.dept?' · '+esc(u.dept):'')+'</div></div><button class="btn sm ghost" data-omoff="'+u.id+'">Remove</button></div>').join(''):'<p class="hint" style="padding:0 16px 14px;margin:0">Nobody else yet.</p>')+'</div>';
+  // v187 (156): who can make tasks from a recording
+  if(DB.vnReady!==false){ const vn=DB.users.filter(u=>u.active&&u.voiceTask&&!u.owner).sort((a,b)=>a.name.localeCompare(b.name));
+    html+='<div class="card" style="margin-bottom:14px" id="ov-card"><div class="row" style="padding:12px 16px;gap:10px"><div style="flex:1"><b>Who can make tasks from a recording</b><div class="hint">They upload a voice recording on My tasks; SETU writes it down and suggests the tasks. You always can. Each recording is one AI call.</div></div><span class="tag t-prog">'+vn.length+'</span></div>'+
+      '<div style="padding:0 16px 12px"><div id="ov-add"></div></div>'+
+      (vn.length?vn.map(u=>'<div class="filerow" style="border-top:1px solid var(--line);border-radius:0;padding:10px 16px"><div style="min-width:0;flex:1"><b data-person="'+u.id+'" style="cursor:pointer">'+esc(u.name)+'</b><div class="hint">'+esc(u.role||'')+(u.dept?' · '+esc(u.dept):'')+'</div></div><button class="btn sm ghost" data-ovoff="'+u.id+'">Remove</button></div>').join(''):'<p class="hint" style="padding:0 16px 14px;margin:0">Nobody else yet.</p>')+'</div>'; }
   html+='<div class="card"><div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>AI use for meetings</b><div class="hint">Calls made — today and in the last 30 days</div></div>'+
     (mtUse===null?'<p class="hint" style="padding:14px 16px;margin:0">Loading…</p>':!mtUse.length?'<p class="hint" style="padding:14px 16px;margin:0">No meeting has used the AI yet.</p>'
       :'<table class="cards"><thead><tr><th>Person</th><th>Today</th><th>Last 30 days</th></tr></thead><tbody>'+mtUse.map(x=>'<tr><td><b>'+esc(x.name)+'</b></td><td class="num">'+esc(x.today)+'</td><td class="num">'+esc(x.last30)+'</td></tr>').join('')+'</tbody></table>')+'</div>';
@@ -4808,6 +4891,9 @@ function wireOrgMeet(v){
   const set=async(id,on)=>{ try{ await rpc('mt_set_recorder',{p_user:id,p_on:on}); await load(['people']); render(); toast(user(id).name+(on?' can now record meetings.':' can no longer record meetings.'),'ok'); }catch(e){ fail(e); } };
   personPicker($('#om-add',v),{placeholder:'Search a name or employee ID to add',exclude:()=>DB.users.filter(u=>u.canRecord||u.owner).map(u=>u.id),onPick:id=>set(id,true)});
   $$('[data-omoff]',v).forEach(b=>b.onclick=()=>set(b.dataset.omoff,false));
+  if($('#ov-add',v)){ const vset=async(id,on)=>{ try{ await rpc('vn_set_user',{p_user:id,p_on:on}); await load(['people']); render(); toast(user(id).name+(on?' can now make tasks from a recording.':' can no longer make tasks from a recording.'),'ok'); }catch(e){ if(/vn_set_user|PGRST202|Could not find/i.test((e.code||'')+' '+(e.message||''))){ DB.vnReady=false; render(); toast('Run the latest database script first.','bad'); } else fail(e); } };
+    personPicker($('#ov-add',v),{placeholder:'Search a name or employee ID to add',exclude:()=>DB.users.filter(u=>u.voiceTask||u.owner).map(u=>u.id),onPick:id=>vset(id,true)});
+    $$('[data-ovoff]',v).forEach(b=>b.onclick=()=>vset(b.dataset.ovoff,false)); }
   if(mtUse===null&&!mtUseBusy){ mtUseBusy=true; rpc('mt_usage_report',null,true).then(r=>{ mtUse=r||[]; mtUseBusy=false; if(ROUTE.name==='org'&&orgTab==='meet') render(); },()=>{ mtUse=[]; mtUseBusy=false; }); }
 }
 /* ---- Org & profiles → Chats (owner) ---- */
