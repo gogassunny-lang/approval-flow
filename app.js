@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v189';
+const APP_VER='v190';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3932,7 +3932,8 @@ const BEP_DEPTS=['ALDS'];
 /* v189: the second sheet (16 Dec). Two calculators — "Monthly Sales wise" and "DAY Sales wise" — each with its own four
    yellow cells (percentage, daily average, RSP, landing). Cell for cell:
      Basic = RSP/1.18 · GP = Basic − Landing · ALDS GP = GP × sale (monthly: daily × 30; day: daily) · Total = ALDS GP + Import GP (empty)
-     Effective RSP = RSP/(1+%) · Basic = Effective RSP/1.18 · Margin = Effective RSP − Basic · BEP = Total/Margin (÷ 30 in the monthly one) */
+     Effective RSP = RSP/(1+%) · Basic = Effective RSP/1.18 · Landing (the same figure) · Margin = Basic − Landing · BEP = Total/Margin (÷ 30 in the monthly one)
+   v190: the third sheet added the Landing line and made Margin = Basic − Landing (the second sheet had Effective RSP − Basic). */
 const bepBlank=()=>({pct:'',daily:'',rsp:'',land:''});
 let bepState={dept:'ALDS',period:'month',month:bepBlank(),day:bepBlank()};
 function bepReset(){ bepState={dept:'ALDS',period:'month',month:bepBlank(),day:bepBlank()}; }
@@ -3946,9 +3947,9 @@ function bepCalc(o){ const mon=o.period!=='day', pct=bepNum(o.pct), daily=bepNum
   r.totalGp=r.deptGp;                                                   // D13 = D11+D12 (Import GP is empty in the sheet)
   r.effRsp=rsp==null||pct==null||1+pct/100===0?null:rsp/(1+pct/100);    // D15 = D7/(1+D3)
   r.effBasic=r.effRsp==null?null:r.effRsp/1.18;                         // D16 = D15/1.18
-  r.margin=r.effRsp==null?null:r.effRsp-r.effBasic;                     // D17 = D15-D16
-  r.bep=r.totalGp==null||r.margin==null||r.margin===0?null:(mon?r.totalGp/r.margin/30:r.totalGp/r.margin);   // D18 = D13/D17/30 · G18 = G13/G17
-  r.why=r.totalGp!=null&&r.margin!=null&&r.margin<=0?'The margin is '+(r.margin===0?'nil':'negative')+', so no quantity breaks even.':(r.bep!=null&&r.bep<0?'The gross profit is negative (landing is higher than the basic price), so the break-even figure has no meaning.':'');
+  r.margin=r.effBasic==null||land==null?null:r.effBasic-land;           // D17 = D9 · D18 = D16-D17   (third sheet, 16 Dec: landing is taken off)
+  r.bep=r.totalGp==null||r.margin==null||r.margin===0?null:(mon?r.totalGp/r.margin/30:r.totalGp/r.margin);   // D19 = D13/D18/30 · G19 = G13/G18
+  r.why=r.totalGp!=null&&r.margin!=null&&r.margin<=0?'After the percentage the margin is '+(r.margin===0?'nil':'negative')+' (the new basic price is not above the landing), so no quantity breaks even.':(r.bep!=null&&r.bep<0?'The gross profit is negative (landing is higher than the basic price), so the break-even figure has no meaning.':'');
   return r; }
 const bepFmt=(n,d)=>n==null||!isFinite(n)?'—':Number(n).toLocaleString('en-IN',{minimumFractionDigits:d==null?2:d,maximumFractionDigits:d==null?2:d});
 function bepOutHTML(){ const o=bepState, mon=o.period!=='day', f=o[mon?'month':'day'], r=bepCalc(Object.assign({period:o.period},f)), per=mon?'a month':'a day', bad=!!r.why;
@@ -3967,6 +3968,7 @@ function bepOutHTML(){ const o=bepState, mon=o.period!=='day', f=o[mon?'month':'
       sub('After the percentage')+
       line('Effective RSP',bepFmt(r.effRsp),'bp-effrsp')+
       line('Basic',bepFmt(r.effBasic),'bp-effbasic')+
+      line('Landing',bepFmt(bepNum(f.land)),'bp-effland')+
       line('Margin',bepFmt(r.margin),'bp-margin',false,r.margin!=null&&r.margin<=0)+
     '</tbody></table>'+
     '<div class="banner'+(bad?' hold':'')+'" style="margin-top:14px"><div style="min-width:0"><div class="hint" style="margin:0'+(bad?';color:var(--hold)':'')+'">BEP (in litres'+(mon?' a day':'')+')</div>'+
