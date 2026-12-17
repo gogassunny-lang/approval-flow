@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v191';
+const APP_VER='v192';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -689,8 +689,8 @@ const SUBCATEGORIES={
 };
 /* the approver chain (after the requester) for an ALDS indent/work order, keyed by who raises it */
 const ORG_HIERARCHY={
-  'manish kamdi':['Sanjay Palod','Chetan Bhoskar','Jatin Vora','Hardik','Jai Singhal','Jinesh Khara','Chetan Bhoskar','Jatin Vora','Jai Singhal','Prachi Khara','Manish Kamdi','Sanjay Palod','Jai Singhal'],
-  'minakshi vyas':['Rakesh Sharma','Chetan Bhoskar','Jatin Vora','Hardik','Jai Singhal','Jinesh Khara','Chetan Bhoskar','Jatin Vora','Jai Singhal','Prachi Khara','Minakshi Vyas','Rakesh Sharma','Jai Singhal']
+  'manish kamdi':['Sanjay Palod','Chetan Bhoskar','Harsh Mehta','Hardik','Jai Singhal','Jinesh Khara','Chetan Bhoskar','Harsh Mehta','Jai Singhal','Prachi Khara','Manish Kamdi','Sanjay Palod','Jai Singhal'],
+  'minakshi vyas':['Rakesh Sharma','Chetan Bhoskar','Harsh Mehta','Hardik','Jai Singhal','Jinesh Khara','Chetan Bhoskar','Harsh Mehta','Jai Singhal','Prachi Khara','Minakshi Vyas','Rakesh Sharma','Jai Singhal']
 };
 function findUserByName(name){
   const n=String(name||'').trim().toLowerCase(); if(!n) return null;
