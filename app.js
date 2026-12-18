@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v192';
+const APP_VER='v193';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -5302,7 +5302,7 @@ function waCardHTML(){ const c=DB.waCfg; if(!c) return '<div class="card pad" id
   return '<div class="card pad" id="wa-card" style="margin-top:16px"><h3>WhatsApp for tasks</h3>'+
     '<p class="hint" style="margin-top:5px">Task messages and reminders go out through the company\'s AiSensy WhatsApp number. A reply on WhatsApp comes into the task as a comment.</p>'+
     (c.send_note?'<div class="banner" id="wa-note" style="margin-top:10px;border-color:var(--stop)"><div><b>The sender reports a problem.</b> '+esc(c.send_note)+'</div></div>':'')+
-    (c.hook_bad>0?'<div class="banner" id="wa-badsig" style="margin-top:10px;border-color:var(--hold)"><div><b>'+c.hook_bad+' call'+(c.hook_bad===1?'':'s')+' from AiSensy could not be checked</b> (last '+esc(fmtDT(ts(c.hook_bad_at)))+'). The secret AISENSY_WEBHOOK_SECRET in Supabase does not match the shared secret of the webhook in AiSensy. Replies are not coming in until it does.</div></div>':'')+
+    ((c.hook_bad>0 && c.hook_bad_at && (!c.hook_last_at || ts(c.hook_bad_at) > ts(c.hook_last_at)))?'<div class="banner" id="wa-badsig" style="margin-top:10px;border-color:var(--hold)"><div><b>AiSensy calls are not passing the security check</b> ('+c.hook_bad+' so far, last '+esc(fmtDT(ts(c.hook_bad_at)))+'). The code after <code>?k=</code> in the webhook URL does not match AISENSY_WEBHOOK_SECRET in Supabase — replies will not come in until they match.</div></div>':'')+
     '<div class="seg" id="wa-mode" style="margin-top:12px">'+[['off','Off'],['test','Test'],['on','On for everyone']].map(k=>'<button type="button" data-wam="'+k[0]+'" class="'+(d.mode===k[0]?'on':'')+'">'+k[1]+'</button>').join('')+'</div>'+
     '<p class="hint" style="margin:6px 0 0">'+(d.mode==='off'?'Nothing is sent and nobody sees the WhatsApp choice on a task.':d.mode==='test'?'Only the people below get WhatsApp messages, and only they (and you) see the reminder choice when giving a task.':'Everyone with a mobile number on their profile gets the messages.')+'</p>'+
     (d.mode==='test'?'<div style="margin-top:10px"><label>People in the test</label>'+(d.test.length?'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">'+d.test.map((id,i)=>'<span class="tag t-wait" style="display:inline-flex;gap:6px;align-items:center">'+esc(user(id).name)+(String(user(id).phone||'').replace(/\D/g,'').length<10?' · no number':'')+' <button type="button" data-watrm="'+i+'" style="border:0;background:none;cursor:pointer;font-size:14px;line-height:1;padding:0" aria-label="Remove">✕</button></span>').join('')+'</div>':'')+'<div id="wa-tpick"></div></div>':'')+
