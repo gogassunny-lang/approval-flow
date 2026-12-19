@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v193';
+const APP_VER='v194';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2853,6 +2853,7 @@ function wireDetail(v){
   $$('[data-rwd]',v).forEach(b=>b.onclick=()=>rewindTo(+b.dataset.rwd));
   $$('[data-ldetour]',v).forEach(b=>b.onclick=()=>legacyDetourDialog(ROUTE.id,+b.dataset.ldetour));
   if($('#d-purge',v)) $('#d-purge',v).onclick=()=>purgeRequestDialog(r);
+  if($('#rq-owneredit',v)) $('#rq-owneredit',v).onclick=()=>reqOwnerEditDialog(r);
   if($('#d-extend',v)) $('#d-extend',v).onclick=()=>extendChainDialog(r);
   if($('#d-extend2',v)) $('#d-extend2',v).onclick=()=>extendChainDialog(r);
   if($('#d-extend3',v)) $('#d-extend3',v).onclick=()=>extendChainDialog(r);
@@ -8617,6 +8618,7 @@ function reqFactsHTML(r){
     (r.chainLocked&&!reqV2(r)?'<div class="hint" style="margin-top:8px">🔒 Approvers fixed by the super admin</div>':'')+
     (reqV2(r)?'<div class="hint" style="margin-top:8px">Route: HOD → Accounts → approvers chosen by the raiser → '+(r.f.department==='ALDS'?'Jai Singhal → ':'')+'Nishant Bhandari → Accounts ('+esc(acctNames(r))+').</div>':reqManageHTML(r))+
     '<button class="btn sm" id="d-slip" style="width:100%;margin-top:12px">🖨 Print / Download slip</button>'+
+    (ME.owner&&(r.status==='In Progress'||r.status==='Info Requested')?'<button class="btn sm" id="rq-owneredit" style="width:100%;margin-top:8px;border-color:var(--hold);color:var(--hold)">✎ Edit details (super admin)</button>':'')+
     (ME.owner?'<div class="sep"></div><button class="btn ghost sm" id="d-purge" style="color:var(--stop);padding:0">Delete this request (owner only)</button>':'')+'</div>';
 }
 /* the Accounts step panel (100) */
@@ -9026,6 +9028,47 @@ function reqManageHTML(r){
   const need=acctNeedsChoice(r);
   return '<div class="sep"></div><label>Accounts people'+(need?' <span style="color:var(--stop)">— choose now</span>':'')+'</label><div'+(need?' style="border:1px solid var(--hold);border-radius:var(--r);padding:8px;box-shadow:0 0 0 3px rgba(183,121,31,.18)"':'')+'>'+acctPickHTML('rq-acctp',acctList(r).map(u=>u.id),r.requesterId)+'</div>'+
     ((r.status==='In Progress'&&!r.amendId&&!(r.chainLocked&&!ME.owner))?'<button class="btn sm" id="rq-addappr" style="width:100%;margin-top:10px">＋ Add an approver'+(r.acctPending?' before Accounts':'')+'</button>':'');
+}
+/* 161 — super admin edits the typed details of a running requisition; logged as "Changed by super admin" */
+function reqOwnerEditDialog(r){
+  const f=r.f||{}, v2=reqV2(r);
+  const curLedger=(f.ledger&&f.ledger.balance!=null)?f.ledger.balance:'';
+  const curDrcr=(f.ledger&&f.ledger.drcr)?f.ledger.drcr:'';
+  modal({title:'Edit details — super admin',
+    body:'<p class="hint" style="margin-top:0">Fix anything a raiser entered wrong. Every change is recorded in the trail as “Changed by super admin”, and anyone who already approved is told. The approvers, the HOD and the attached files are not changed here.</p>'+
+      '<label for="oe-amt">Amount (₹)</label><input id="oe-amt" type="number" step="0.01" value="'+esc(f.amount!=null?f.amount:'')+'">'+
+      '<label for="oe-pur" style="display:block;margin-top:8px">Purpose</label><textarea id="oe-pur" rows="4" style="width:100%">'+esc(f.purpose||'')+'</textarea>'+
+      (v2?'<div class="grid g2" style="margin-top:8px">'+
+          '<div><label for="oe-pn">Payee name</label><input id="oe-pn" value="'+esc(f.payee_name||'')+'"></div>'+
+          '<div><label for="oe-pc">Payee ERP code</label><input id="oe-pc" value="'+esc(f.payee_code||'')+'"></div>'+
+          '<div><label for="oe-pd">Payee designation</label><input id="oe-pd" value="'+esc(f.payee_designation||'')+'"></div>'+
+          '<div><label for="oe-wk">Type of work</label><input id="oe-wk" value="'+esc(f.work||'')+'"></div>'+
+          '<div><label for="oe-dep">Department</label><input id="oe-dep" value="'+esc(f.department||'')+'"></div>'+
+          '<div><label for="oe-div">Division</label><input id="oe-div" value="'+esc(f.division||'')+'"></div>'+
+          '<div><label for="oe-lg">Ledger balance (₹)</label><input id="oe-lg" type="number" step="0.01" value="'+esc(curLedger)+'"></div>'+
+          '<div><label for="oe-dc">Dr / Cr</label><select id="oe-dc"><option value=""'+(!curDrcr?' selected':'')+'>—</option><option value="dr"'+(curDrcr==='dr'?' selected':'')+'>Dr</option><option value="cr"'+(curDrcr==='cr'?' selected':'')+'>Cr</option></select></div>'+
+        '</div>'
+       :'<label for="oe-wk" style="display:block;margin-top:8px">Type of work</label><input id="oe-wk" value="'+esc(f.work||'')+'">')+
+      '<div id="oe-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div>',
+    footer:'<button class="btn" data-x>Cancel</button><button class="btn hold" id="oe-go">Save changes</button>',
+    onOpen:(mv,cl)=>{ $('#oe-go',mv).onclick=()=>{ const err=$('#oe-err',mv); err.textContent='';
+      const val=id=>{ const el=$(id,mv); return el?el.value:undefined; };
+      const p={}, same=(a,b)=>String(a==null?'':a).trim()===String(b==null?'':b).trim();
+      const amt=val('#oe-amt'); if(amt!==undefined&&String(amt).trim()!==''&&Number(amt)!==Number(f.amount)) p.amount=String(amt).trim();
+      const pur=val('#oe-pur'); if(pur!==undefined&&!same(pur,f.purpose)) p.purpose=pur.trim();
+      const setIf=(id,key,cur)=>{ const x=val(id); if(x!==undefined&&!same(x,cur)) p[key]=x.trim(); };
+      if(v2){ setIf('#oe-pn','payee_name',f.payee_name); setIf('#oe-pc','payee_code',f.payee_code); setIf('#oe-pd','payee_designation',f.payee_designation);
+        setIf('#oe-dep','department',f.department); setIf('#oe-div','division',f.division); setIf('#oe-wk','work',f.work);
+        const lg=val('#oe-lg'); if(lg!==undefined&&!same(lg,curLedger)) p.ledger=String(lg).trim();
+        const dc=val('#oe-dc'); if(dc!==undefined&&dc!==curDrcr) p.drcr=dc;
+      } else { setIf('#oe-wk','work',f.work); }
+      if(!Object.keys(p).length) return err.textContent='Nothing changed.';
+      cl();
+      confirmPin('edit '+docNo(r)+' as super admin',async pin=>{
+        await rpc('req_owner_edit',{p_request:r.id,p_fields:p,p_pin:pin});
+        await load(['legacy','notif']); toast('Saved — the changes are in the trail.','ok'); go({name:'detail',id:r.id});
+      });
+    }; }});
 }
 function reqAddApproverDialog(r){
   const chosen=[];
