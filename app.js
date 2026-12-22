@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v194';
+const APP_VER='v195';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2739,8 +2739,19 @@ function viewDetail(id){
       (acct1?'<div class="grid g2" style="gap:12px;margin-top:14px" id="lg-box"><div><label for="lg-bal">Ledger balance (₹) '+lgStar+'</label><input id="lg-bal" type="number" step="0.01" inputmode="decimal"></div><div><label for="lg-dc">Dr / Cr '+lgStar+'</label><select id="lg-dc"><option value="">Choose…</option><option value="dr">Dr</option><option value="cr">Cr</option></select></div></div><div id="lg-err" style="color:var(--stop);font-size:13px;margin-top:6px"></div>':'')+
       '<div style="margin-top:14px"><label for="d-rem">Remarks</label><textarea id="d-rem" placeholder="What you checked and what you are relying on."></textarea></div><div style="margin-top:12px"><label>Attach anything</label><div id="d-files"></div></div><div class="sep"></div>'+
       '<div class="grid" style="gap:9px"><button class="btn ok" id="a-ok" '+(blocked?'disabled':'')+'>Approve and pass on</button>'+(acct1?'':'<button class="btn" id="a-cond" '+(blocked?'disabled':'')+'>Approve with a condition</button>')+
-      '<button class="btn hold" id="a-info">Ask the requester for more</button>'+(r.type!=='requisition'?'<button class="btn" id="a-amend">✎ Ask for an amendment</button>':'')+'<button class="btn bad" id="a-no">Reject and close</button></div>'+
+      '<button class="btn hold" id="a-info">Ask the requester for more</button>'+(r.type!=='requisition'?'<button class="btn" id="a-amend">✎ Ask for an amendment</button>':'')+
+      (r.type==='requisition'&&r.chain.some((s,i)=>i<r.current&&(s.status==='approved'||s.status==='conditional'))?'<button class="btn" id="a-revise">↩ Ask a previous approver to revise the amount</button>':'')+
+      '<button class="btn bad" id="a-no">Reject and close</button></div>'+
       '<div class="hint" style="margin-top:11px">The ERP document cannot be changed from here. If it is wrong, reject it and have it reissued.</div></div>';
+  } else if(info&&r.type==='requisition'&&r.f.revise_amount&&r.f.revise_amount.target===ME.id){
+    const rv=r.f.revise_amount, asker=user(rv.by||legacyAskerId(r));
+    panel='<div class="card pad" style="border-color:var(--hold)" id="rv-panel"><h3>Revise the amount</h3>'+
+      '<p class="hint" style="margin-top:5px">'+esc(asker.name)+' asked you to revise the amount on this requisition. Set the new amount and it goes straight back to '+esc(asker.name)+'.</p>'+
+      '<div class="banner hold" style="margin-top:8px"><div><b>Reason:</b> '+esc(rv.reason||r.chain[r.infoStep].remark||'—')+'</div></div>'+
+      '<div style="margin-top:12px"><label for="rv-amt">Amount (₹)</label><input id="rv-amt" type="number" step="0.01" value="'+esc(r.f.amount!=null?r.f.amount:'')+'"><div class="hint" id="rv-words" style="margin-top:4px">'+esc(numToWordsIN(r.f.amount)||'')+'</div></div>'+
+      '<div style="margin-top:12px"><label for="rv-rem">Remark <span class="hint" style="font-weight:400">optional</span></label><textarea id="rv-rem" placeholder="Why you changed it, or any note"></textarea></div>'+
+      '<div id="rv-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div>'+
+      '<div class="grid" style="gap:9px;margin-top:12px"><button class="btn ok" id="rv-go">Save new amount & send back</button><button class="btn" id="rv-keep">Keep the amount & send back</button></div></div>';
   } else if(info){
     const tg=infoTargets(r), idx=tg.indexOf(ME.id), more=tg.length>1&&idx>-1&&idx<tg.length-1, asker=user(legacyAskerId(r));
     panel='<div class="card pad" style="border-color:var(--hold)"><h3>'+(tg.length>1?'You were tagged to check':'Reply to step '+(r.infoStep+2))+'</h3>'+
@@ -2959,11 +2970,38 @@ function wireDetail(v){
               await after(tos?('Tagged '+tos.map(id=>user(id).name).join(', ')+' to check.'):'Sent back to '+user(r.requesterId).name+'.'); }); }; }});
     };
     $('#a-no',v).onclick=()=>{if(!rem()){toast('Say why you are rejecting it before you close it.','bad');$('#d-rem',v).focus();return} act('reject','reject '+docNo(r))};
+    if($('#a-revise',v)) $('#a-revise',v).onclick=()=>{
+      const seen={}, opts=[]; r.chain.forEach((s,i)=>{ if(i<r.current&&(s.status==='approved'||s.status==='conditional')&&!seen[s.userId]){ seen[s.userId]=1; const u=user(s.userId); opts.push({id:s.userId,name:u.name,role:u.role||'',step:i+2}); } });
+      if(!opts.length) return toast('No previous approver to ask.','bad');
+      let pick=null;
+      modal({title:'Ask a previous approver to revise the amount',
+        body:'<p class="hint" style="margin-top:0">Pick an approver who already approved and ask them to change the amount. It goes to them, they set the new amount, and it comes <b>straight back to you</b> — the approvers in between keep their approvals.</p>'+
+          '<div id="rvp-list" style="margin-top:8px">'+opts.map(o=>'<button type="button" class="btn" data-rvp="'+o.id+'" style="width:100%;text-align:left;margin-bottom:6px">'+esc(o.name)+' <span class="hint">· '+esc(o.role||'—')+' · step '+o.step+'</span></button>').join('')+'</div>'+
+          '<div style="margin-top:10px"><label for="rvp-why">What should they change?</label><textarea id="rvp-why" placeholder="e.g. Please reduce to Rs 8,000 — rate corrected"></textarea></div>'+
+          '<div id="rvp-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div>',
+        footer:'<button class="btn" data-x>Cancel</button><button class="btn hold" id="rvp-go">Send</button>',
+        onOpen:(mv,cl)=>{
+          $$('[data-rvp]',mv).forEach(b=>b.onclick=()=>{ pick=b.dataset.rvp; $$('[data-rvp]',mv).forEach(x=>x.classList.remove('primary')); b.classList.add('primary'); });
+          $('#rvp-go',mv).onclick=()=>{ const why=$('#rvp-why',mv).value.trim(), err=$('#rvp-err',mv); err.textContent='';
+            if(!pick) return err.textContent='Pick the approver to ask.'; if(why.length<3) return err.textContent='Say what needs changing.';
+            cl(); confirmPin('ask '+user(pick).name+' to revise '+docNo(r),async pin=>{ await rpc('req_ask_revise',{p_request:r.id,p_target:pick,p_reason:why,p_pin:pin}); await after('Asked '+user(pick).name+' to revise the amount.'); }); };
+        }});
+    };
   }
-  if(needsMyInfo(r)){
+  if(needsMyInfo(r)&&$('#i-send',v)){
     const files=[]; uploader($('#i-files',v),files,{mode:'support',label:'Add the photos or documents that were asked for'});
     $('#i-send',v).onclick=async()=>{const t=$('#i-reply',v).value.trim(); if(!t&&!files.length){toast('Add a reply or at least one document.','bad');return}
       busy(true); try{ await rpc('reply_info',{p_request:r.id,p_text:t,p_files:filesPayload(files)}); await after('Reply sent.') }catch(e){fail(e)} finally{busy(false)} };
+  }
+  // 162: the tagged previous approver sets the new amount and it goes straight back to the asker
+  if($('#rv-go',v)&&r.f.revise_amount&&r.f.revise_amount.target===ME.id){
+    const amtEl=$('#rv-amt',v), w=$('#rv-words',v); if(amtEl&&w) amtEl.oninput=()=>{ w.textContent=numToWordsIN(amtEl.value)||''; };
+    const submit=(amount,label)=>confirmPin(label,async pin=>{
+      await rpc('req_revise_amount',{p_request:r.id,p_new_amount:amount,p_remark:$('#rv-rem',v).value.trim(),p_pin:pin}); await after('Sent back with the amount.'); });
+    $('#rv-go',v).onclick=()=>{ const a=Number($('#rv-amt',v).value), err=$('#rv-err',v); err.textContent='';
+      if(!a||a<=0){ err.textContent='Enter a valid amount.'; return; } submit(a,'send '+docNo(r)+' back at Rs '+money(a)); };
+    $('#rv-keep',v).onclick=()=>{ const a=Number(r.f.amount)||Number($('#rv-amt',v).value); if(!a||a<=0){ $('#rv-err',v).textContent='Enter a valid amount.'; return; }
+      submit(a,'send '+docNo(r)+' back — amount kept'); };
   }
   const nb=$('#ntb',v);
   if(nb) nb.onclick=async()=>{const t=$('#nt',v).value.trim(); if(!t){toast('Write something first.','bad');return}
