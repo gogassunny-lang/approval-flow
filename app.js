@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v200';
+const APP_VER='v201';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3175,7 +3175,7 @@ function cngReportAOA(){
   const today=fmtD(Date.now());
   const head=['SR. NO.','INDENT NO.','AMNT','WO/PO DATE','ORDER/WO NO.','VENDOR NAME','ITEM','SITE NO.','REMARK','DEPT'];
   CNG_PO_APPROVERS.forEach(nm=>{ head.push(nm,'APPROVAL DATE','TIME TAKEN'); });
-  head.push('REMARK');
+  head.push('REMARK','ITEM IN GARUDA Y/N','NO. OF QR GENERATED','EXECUTED DATE','NO. OF QR ISSUED','NO. OF QR CONSUMED');
   const A=[['WORK ORDER - '+fmtD(Date.now())],head];
   rows.forEach((f,idx)=>{ const F=f.fields||{};
     const poSteps=f.steps.filter(s=>s.stage&&/purchase|work\s*order/i.test(s.stage)&&s.action==='approve');
@@ -3189,9 +3189,16 @@ function cngReportAOA(){
     }
     const lr=f.steps.map(s=>s.remark).filter(Boolean).pop()||'';
     row.push(remarkClean(lr)||'');
+    // Garuda columns, matched to this PO/WO by its order number (167)
+    const po=F.orderNo||'', poTags=po?(DB.garudaTags||[]).filter(t=>t.po_no===po):[];
+    const codes=[...new Set(poTags.map(t=>t.item_code))];
+    const execD=codes.map(cd=>(DB.garudaExecuted||{})[cd]).filter(Boolean).map(x=>+new Date(x.at)).sort((a,b)=>b-a);
+    const issued=poTags.filter(t=>t.status==='issued'||t.status==='allotted'||t.status==='consumed').length;
+    const consumed=poTags.filter(t=>t.status==='consumed').length;
+    row.push(poTags.length?'Y':'N', poTags.length||'', execD.length?fmtD(execD[0]):'', issued||'', consumed||'');
     A.push(row);
   });
-  A.push([]); A.push(['Generated '+fmtDT(Date.now())+' by '+ME.name+' · CNG department report · Garuda columns (QR generated / executed / issued / consumed) will be added with the Garuda feature.']);
+  A.push([]); A.push(['Generated '+fmtDT(Date.now())+' by '+ME.name+' · CNG department report']);
   return A;
 }
 function repList(){
@@ -3209,7 +3216,7 @@ function viewReport(){
       '<div><label for="r-f">From</label><input id="r-f" type="date" value="'+rep.from+'"></div><div><label for="r-t">Until</label><input id="r-t" type="date" value="'+rep.to+'"></div></div>'+
       '<div class="row actions" style="margin-top:14px;flex-wrap:wrap"><button class="btn primary" id="r-x">Download CNG report</button><button class="btn ghost sm" id="r-cl">Clear filters</button>'+
       '<span class="hint summary" style="margin-left:auto">'+n+' CNG PO / WO in range</span></div></div>'+
-      '<div class="card pad"><h3>CNG department report</h3><p class="hint" style="margin-top:6px">Downloads one row per CNG PO / WO in your fixed format — indent no., amount, vendor, item, sub-division, and each approver&rsquo;s status, approval date and time taken (Pavneet &rarr; Harsh Mehta &rarr; Rajiv Shah &rarr; Hardik &rarr; Sarvesh). The Garuda columns (QR generated / executed / issued / consumed) will be added together with the Garuda feature.</p></div>';
+      '<div class="card pad"><h3>CNG department report</h3><p class="hint" style="margin-top:6px">Downloads one row per CNG PO / WO in your fixed format — indent no., amount, vendor, item, sub-division, each approver&rsquo;s status / approval date / time taken (Pavneet &rarr; Harsh Mehta &rarr; Rajiv Shah &rarr; Hardik &rarr; Sarvesh), and the Garuda columns (in Garuda Y/N, QR generated, executed date, QR issued, QR consumed) matched by PO number.</p></div>';
   }
   const l=repList(), ok=l.filter(r=>r.status==='Approved'), avg=ok.length?(ok.reduce((s,r)=>s+(r.closedAt-r.createdAt),0)/ok.length/864e5).toFixed(1):'—';
   const val=l.filter(r=>r.type==='workorder').reduce((s,r)=>s+(Number(r.f.amountPost)||0),0), opts=DB.users.map(u=>'<option value="'+u.id+'">'+esc(u.name)+'</option>').join('');
@@ -3244,7 +3251,9 @@ function wireReport(v){
   set('#r-dept','dept');set('#r-f','from');set('#r-t','to');set('#r-ty','type');set('#r-s','status');set('#r-rq','requester');set('#r-ap','approver');
   $('#r-cl',v).onclick=()=>{rep={from:'',to:'',status:'',type:'',requester:'',approver:'',dept:''};render()};
   if(rep.dept==='CNG'){
-    $('#r-x',v).onclick=()=>{ const A=cngReportAOA(), wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(A);
+    if(!garudaLoaded) loadGaruda().then(()=>{ if(ROUTE.name==='report'&&rep.dept==='CNG'&&!typingInView()) render(); });   // 167: Garuda columns need the QR data
+    $('#r-x',v).onclick=async()=>{ if(!garudaLoaded){ busy(true); try{ await loadGaruda(); }catch(e){} busy(false); }
+      const A=cngReportAOA(), wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(A);
       XLSX.utils.book_append_sheet(wb,ws,'PENDING PO'); XLSX.writeFile(wb,'SETU-CNG-report-'+new Date().toISOString().slice(0,10)+'.xlsx'); toast('CNG report downloaded.','ok'); };
     return;   // CNG view has no legacy list to wire
   }
@@ -5719,15 +5728,17 @@ async function loadGaruda(force){
   const q=b=>(sig&&typeof b.abortSignal==='function')?b.abortSignal(sig):b;
   const timeout=new Promise((_,rej)=>{ timer=setTimeout(()=>{ try{ctrl&&ctrl.abort();}catch(e){} rej(new Error('__timeout__')); },25000); });
   try{
-    const [it,st,lots,tags]=await Promise.race([Promise.all([
+    const [it,st,lots,tags,exec]=await Promise.race([Promise.all([
       q(SB.from('cng_items').select('code,name,item_type,part_life,opening_qty').order('code')),
       q(SB.from('cng_stations').select('station_no,station_name').order('station_no')),
       q(SB.from('cng_lots').select('id,request_id,po_line_id,created_at,item_code,item_name,item_type,vendor,po_no,grn_no,grn_date,invoice_no,order_qty,delivered_qty,accepted_qty,rejected_qty,rate,series_prefix,series_from,series_to').eq('minted',true).order('created_at',{ascending:false})),
-      q(SB.from('cng_tags').select(GAR_TAG_COLS+GAR_TAG_ALLOT).order('id')).then(r=>(r&&r.error&&/allot_/.test(r.error.message||''))?q(SB.from('cng_tags').select(GAR_TAG_COLS).order('id')):r)
+      q(SB.from('cng_tags').select(GAR_TAG_COLS+GAR_TAG_ALLOT).order('id')).then(r=>(r&&r.error&&/allot_/.test(r.error.message||''))?q(SB.from('cng_tags').select(GAR_TAG_COLS).order('id')):r),
+      q(SB.from('cng_executed').select('item_code,executed_at,executed_by_name,photos'))   // 167: optional until migration 167 runs
     ]), timeout]);
     // a bad query comes back as {error}, not a throw — surface the first one instead of showing an empty page
     const bad=[['items',it],['stations',st],['GRN lots',lots],['QR tags',tags]].find(x=>x[1]&&x[1].error);
     if(bad) throw new Error(bad[0]+' — '+(bad[1].error.message||bad[1].error.code||'query failed'));
+    DB.garudaExecuted={}; if(exec&&!exec.error&&Array.isArray(exec.data)) exec.data.forEach(r=>{ DB.garudaExecuted[r.item_code]={at:r.executed_at,byName:r.executed_by_name||'',photos:Array.isArray(r.photos)?r.photos:[]}; });
     DB.garudaItems=(it.data||[]).map(r=>({code:r.code,name:r.name||'',type:r.item_type||'',partLife:r.part_life||'',opening:Number(r.opening_qty)||0}));
     DB.garudaStations=(st.data||[]).map(r=>({no:r.station_no,name:r.station_name||''}));
     DB.garudaLots=(lots.data||[]);
@@ -6157,9 +6168,9 @@ function garProcessed(){
   const head='<div class="card"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line);gap:10px;flex-wrap:wrap"><input id="g-procsearch" type="text" placeholder="Search item, ERP, PO, GRN or QR" value="'+esc(garudaProcQ)+'" style="flex:1;min-width:220px"><span class="tag t-prog" style="align-self:center">'+items.length+' item'+(items.length===1?'':'s')+'</span></div>';
   const cell=(arr,n)=>esc(arr.slice(0,n).join(', ')||'—')+(arr.length>n?' +'+(arr.length-n):'');
   const anyMt=items.some(g=>g.mt);
-  const rows=items.length?items.map(g=>'<tr data-procitem="'+esc(g.code)+'" data-del="item:'+esc(g.code)+'" style="cursor:pointer"><td><b class="num">'+esc(g.code)+'</b></td><td>'+esc(g.name)+'</td>'+(anyMt?'<td>'+(g.mt?'<span class="tag t-wait">'+esc(g.mt)+'</span>':'<span class="hint">—</span>')+'</td>':'')+'<td class="hint meta">'+cell(g.pos,3)+'</td><td class="hint meta">'+cell(g.grns,3)+'</td><td class="num"><b>'+g.qrs+'</b>'+(g.total?' / '+g.total+(g.qrs<g.total?'<div><span class="tag t-hold" style="font-size:10px">Partly received</span></div>':''):'')+'<div class="hint" style="font-size:10.5px">'+esc(g.first?fmtD(ts(g.first)):'')+'</div></td></tr>').join('')
-    :'<tr><td colspan="6"><div class="empty" style="padding:18px"><p class="hint">No item matches.</p></div></td></tr>';
-  return head+'<table class="cards"><thead><tr><th>Code</th><th>Item</th>'+(anyMt?'<th>Machine type</th>':'')+'<th>PO</th><th>GRN</th><th>QR made / total</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+  const rows=items.length?items.map(g=>'<tr data-procitem="'+esc(g.code)+'" data-del="item:'+esc(g.code)+'" style="cursor:pointer"><td><b class="num">'+esc(g.code)+'</b></td><td>'+esc(g.name)+'</td>'+(anyMt?'<td>'+(g.mt?'<span class="tag t-wait">'+esc(g.mt)+'</span>':'<span class="hint">—</span>')+'</td>':'')+'<td class="hint meta">'+cell(g.pos,3)+'</td><td class="hint meta">'+cell(g.grns,3)+'</td><td class="num"><b>'+g.qrs+'</b>'+(g.total?' / '+g.total+(g.qrs<g.total?'<div><span class="tag t-hold" style="font-size:10px">Partly received</span></div>':''):'')+'<div class="hint" style="font-size:10.5px">'+esc(g.first?fmtD(ts(g.first)):'')+'</div></td><td>'+((DB.garudaExecuted||{})[g.code]?'<button class="btn ghost sm" data-execcode="'+esc(g.code)+'" title="View Garuda status and photos">\u2713 Executed</button>':'<button class="btn sm" data-execcode="'+esc(g.code)+'">Mark executed</button>')+'</td></tr>').join('')
+    :'<tr><td colspan="7"><div class="empty" style="padding:18px"><p class="hint">No item matches.</p></div></td></tr>';
+  return head+'<table class="cards"><thead><tr><th>Code</th><th>Item</th>'+(anyMt?'<th>Machine type</th>':'')+'<th>PO</th><th>GRN</th><th>QR made / total</th><th>Executed</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
 }
 /* Issue — send a QR out of the store (single or a range), and allot it at the station */
 function garIssue(){
@@ -6360,6 +6371,34 @@ function garStationMaster(){
     :'<tr><td colspan="3"><div class="empty" style="padding:18px"><p class="hint">No station matches.</p></div></td></tr>';
   return addForm+bar+'<div class="card"><table class="cards"><thead><tr><th>Station no.</th><th>Station name</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>';
 }
+/* 167 (doc #4/#5): Garuda status for one item code — QR generated -> executed -> issued -> history,
+   with the photo upload that records the "executed" step. Completed once executed. */
+function garExecDialog(code){
+  const ex=(DB.garudaExecuted||{})[code], c=garCount(code), recv=c.received||0, s=c.s||{};
+  const iss=(s.issued||0)+(s.allotted||0)+(s.consumed||0), cons=s.consumed||0, done=!!ex;
+  const photos=(ex&&Array.isArray(ex.photos))?ex.photos.map(p=>({id:uid(),name:p.name||'photo',path:p.path,size:0})):[];
+  const step=(n,title,body,ok)=>'<div class="row" style="gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line)"><div class="av sm" style="flex:none;background:'+(ok?'var(--ok,#1a7f4b)':'var(--line)')+';color:'+(ok?'#fff':'inherit')+'">'+n+'</div><div style="flex:1;min-width:0"><b>'+title+'</b><div class="hint" style="margin-top:2px">'+body+'</div></div>'+(ok?'<span class="tag t-ok" style="flex:none">done</span>':'')+'</div>';
+  const tags=(DB.garudaTags||[]).filter(t=>t.item_code===code), hist=[];
+  tags.forEach(t=>{ if(t.issued_at) hist.push({ts:+new Date(t.issued_at),txt:'Issued '+(t.id||'')+(t.issued_to?' to '+t.issued_to:'')+(t.station_no?' · station '+t.station_no:'')+(t.issued_by_name?' by '+t.issued_by_name:'')});
+    if(t.consumed_at) hist.push({ts:+new Date(t.consumed_at),txt:'Consumed '+(t.id||'')+(t.consumed_by_name?' by '+t.consumed_by_name:'')}); });
+  hist.sort((a,b)=>b.ts-a.ts);
+  modal({title:'Garuda status — '+esc(code),
+    body:(done?'<div class="banner" style="margin-bottom:10px"><div><b>Completed</b> — this item code is executed.</div></div>':'')+
+      step(1,'QR generated',recv+' QR code'+(recv===1?'':'s')+' generated at GRN',recv>0)+
+      step(2,'Barcode executed',done?('Executed by '+esc(ex.byName||'—')+' on '+esc(fmtD(ts(ex.at)))+' · '+photos.length+' photo'+(photos.length===1?'':'s')):'Not executed yet — add the photos of the QR on the item below, then Mark executed.',done)+
+      step(3,'Barcode issued',iss+' issued'+(cons?' · '+cons+' consumed':''),iss>0)+
+      '<div style="margin-top:12px"><label>Photos of the QR on the item</label><div id="exec-up" style="margin-top:6px"></div></div>'+
+      '<div style="margin-top:12px"><label for="exec-by">Done by (name, optional)</label><input id="exec-by" type="text" value="'+esc((ex&&ex.byName)||(ME&&ME.name)||'')+'"></div>'+
+      (hist.length?'<div class="sep"></div><h3 style="font-size:13px">Activity</h3><div style="max-height:200px;overflow:auto;margin-top:6px">'+hist.map(h=>'<div class="hint" style="padding:4px 0;border-bottom:1px solid var(--line)">'+esc(fmtD(h.ts))+' · '+esc(h.txt)+'</div>').join('')+'</div>':''),
+    footer:'<button class="btn ghost" data-x>Close</button><button class="btn primary" id="exec-save">'+(done?'Update executed':'Mark executed')+'</button>',
+    onOpen:(v,close)=>{
+      const list=photos.slice(); uploader($('#exec-up',v),list,{mode:'support',camera:true,label:'Add photos — several at once is fine'});
+      $('#exec-save',v).onclick=async()=>{ const by=($('#exec-by',v).value||'').trim(); busy(true);
+        try{ await rpc('cng_execute',{p_code:code,p_photos:list.map(f=>({name:f.name,path:f.path})),p_by_name:by}); await loadGaruda(true); close(); toast('Marked executed.','ok'); if(ROUTE.name==='garuda') render(); }
+        catch(e){ fail(e); } finally{ busy(false); } };
+    }
+  });
+}
 /* show an arbitrary set of QR stickers — scan from screen, tap one to open it, or print all */
 function garQrDialog(title,tags){
   if(!tags||!tags.length) return toast('No QR codes for this item.','bad');
@@ -6445,6 +6484,7 @@ function wireGaruda(v){
   const itype=$('#g-itype',v); if(itype) itype.onchange=()=>{ garudaItemType=itype.value; render(); };
   $$('[data-grnqr]',v).forEach(b=>b.onclick=()=>{ const [code,grn]=b.dataset.grnqr.split('~'); garQrDialog('QR — '+code+' · GRN '+grn,(DB.garudaTags||[]).filter(t=>t.item_code===code&&(t.grn_no||'—')===grn)); });
   $$('[data-procitem]',v).forEach(b=>b.onclick=()=>{ const code=b.dataset.procitem; garQrDialog('QR codes — '+code,(DB.garudaTags||[]).filter(t=>t.item_code===code)); });
+  $$('[data-execcode]',v).forEach(b=>b.onclick=e=>{ e.stopPropagation(); garExecDialog(b.dataset.execcode); });
   $$('[data-tag]',v).forEach(b=>b.onclick=()=>cngTagPanel(b.dataset.tag));
   $$('[data-sf]',v).forEach(b=>b.onclick=()=>{ garudaStockF=b.dataset.sf; render(); });
   $$('[data-qrtab]',v).forEach(b=>b.onclick=()=>{ garudaQrTab=b.dataset.qrtab; garudaStockQ=''; render(); });
