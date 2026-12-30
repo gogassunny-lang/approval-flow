@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v198';
+const APP_VER='v199';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2075,7 +2075,10 @@ let dashQ='';   // dashboard quick-search text (flows + legacy by any number / f
 function flowDashCard(){
   const all=SETU_FLOWS(), running=all.filter(f=>f.status==='running').sort((a,b)=>b.createdAt-a.createdAt), done=all.filter(f=>f.status==='completed').length;
   const turn=flowMyTurn().length, recent=running.slice(0,8);
-  return '<div class="card" style="margin-top:14px"><div class="row" style="padding:14px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:6px"><h3>ALDS PO / WO flows</h3>'+
+  // 160 (doc #2): label the card by the person's own department, not a fixed "ALDS".
+  // Data-driven: if every flow they see is one department, use it; if they see several (e.g. an admin), no prefix; fall back to their own unit.
+  const flowDeptLbl=(()=>{ const ds=[...new Set(all.map(f=>f.department||'ALDS'))]; if(ds.length===1) return ds[0]; if(ds.length===0) return (ME.unit||''); return ''; })();
+  return '<div class="card" style="margin-top:14px"><div class="row" style="padding:14px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:6px"><h3>'+esc((flowDeptLbl?flowDeptLbl+' ':'')+'PO / WO flows')+'</h3>'+
     '<span style="margin-left:auto"></span><button class="tag t-prog" data-go="running" type="button" style="cursor:pointer;border:0" title="Every file in progress — who it is with, at which stage">'+running.length+' in progress</button>'+
     '<button class="tag t-ok" data-go="completed" type="button" style="cursor:pointer;border:0" title="Every completed file">'+done+' completed</button>'+
     '<span class="hint" style="align-self:center">of '+all.length+'</span>'+(turn?'<span class="tag t-wait">'+turn+' waiting on you</span>':'')+'</div>'+
@@ -2085,7 +2088,7 @@ function flowDashCard(){
         '<div class="hint">'+esc(f.title||'(no number)')+' · by '+esc(user(f.requesterId).name)+'</div></td>'+
         '<td class="hint meta">'+esc(flowWhere(f))+'</td><td class="meta">'+(flowActionableByMe(f)?'<span class="tag t-prog">Your turn</span>':flowTaggedToMe(f)?'<span class="tag t-hold">Your input needed</span>':flowAwaitingMyReply(f)?'<span class="tag t-wait">Awaiting reply</span>':(flowCanEscalate(f)?'<span class="tag t-hold">Can escalate</span>':'<span class="tag t-wait">In progress</span>'))+'</td></tr>';}).join('')+'</tbody></table>'+
       (running.length>recent.length?'<div class="row" style="padding:10px 18px"><button class="btn ghost sm" id="d-flows" style="margin-left:auto">See all '+running.length+' flows</button></div>':'')
-    :'<div class="empty" style="padding:22px 16px"><h3>No active flows</h3><p class="hint">ALDS indents and work orders appear here as they are raised — everyone can see them.</p></div>')+'</div>';
+    :'<div class="empty" style="padding:22px 16px"><h3>No active flows</h3><p class="hint">'+esc((flowDeptLbl?flowDeptLbl+' ':'')+'indents and work orders appear here as they are raised.')+'</p></div>')+'</div>';
 }
 function wireDash(v){
   if($('#d-pin',v)) $('#d-pin',v).onclick=pinDialog;
