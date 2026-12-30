@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v199';
+const APP_VER='v200';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -3164,7 +3164,36 @@ function wireTeam(v){
 /* ============================================================
    Reports
    ============================================================ */
-let rep={from:'',to:'',status:'',type:'',requester:'',approver:''};
+let rep={from:'',to:'',status:'',type:'',requester:'',approver:'',dept:''};
+// 166 (doc #7): CNG department report — one row per CNG PO / WO (flow child), fixed "PENDING PO" format.
+// Approver columns follow the live CNG PO/WO approval chain, taken BY POSITION so a name change (e.g. Jatin Vora -> Harsh Mehta) still lines up.
+const CNG_PO_APPROVERS=['Pavneet Singh Batra','Harsh Mehta','Rajiv Shah','Hardik Khara','Sarvesh Khara'];
+function cngReportAOA(){
+  const inRange=f=>{ const d=istDay(f.createdAt); if(rep.from&&d<rep.from) return false; if(rep.to&&d>rep.to) return false; return true; };
+  const rows=SETU_FLOWS().filter(f=>f.department==='CNG'&&cngChild(f)&&inRange(f)).sort((a,b)=>a.createdAt-b.createdAt);
+  const stat=s=>({approved:'DONE',conditional:'DONE',pending:'PENDING',waiting:'PENDING',rejected:'REJECTED',info:'INFO'}[s]||s||'');
+  const today=fmtD(Date.now());
+  const head=['SR. NO.','INDENT NO.','AMNT','WO/PO DATE','ORDER/WO NO.','VENDOR NAME','ITEM','SITE NO.','REMARK','DEPT'];
+  CNG_PO_APPROVERS.forEach(nm=>{ head.push(nm,'APPROVAL DATE','TIME TAKEN'); });
+  head.push('REMARK');
+  const A=[['WORK ORDER - '+fmtD(Date.now())],head];
+  rows.forEach((f,idx)=>{ const F=f.fields||{};
+    const poSteps=f.steps.filter(s=>s.stage&&/purchase|work\s*order/i.test(s.stage)&&s.action==='approve');
+    const row=[idx+1, F.indent_title||F.parent_ref||'', Number(F.amountPost||F.amount)||'', F.woDate?fmtD(F.woDate):'', F.orderNo||'', F.vendorName||'', remarkClean(F.remarks)||f.title||'', F.siteNo||F.siteName||'', '', String(F.cng_sub||f.division||'').toUpperCase()];
+    for(let i=0;i<CNG_PO_APPROVERS.length;i++){ const s=poSteps[i];
+      if(!s){ row.push('','',''); continue; }
+      const done=s.status==='approved'||s.status==='conditional', rej=s.status==='rejected';
+      const prevRef=(i>0&&poSteps[i-1]&&poSteps[i-1].actedAt)?poSteps[i-1].actedAt:f.createdAt;
+      const when=(done||rej)?s.actedAt:Date.now();
+      row.push(stat(s.status), s.actedAt?fmtD(s.actedAt):(done||rej?'':today), (when&&prevRef)?daysBetween(prevRef,when):'');
+    }
+    const lr=f.steps.map(s=>s.remark).filter(Boolean).pop()||'';
+    row.push(remarkClean(lr)||'');
+    A.push(row);
+  });
+  A.push([]); A.push(['Generated '+fmtDT(Date.now())+' by '+ME.name+' · CNG department report · Garuda columns (QR generated / executed / issued / consumed) will be added with the Garuda feature.']);
+  return A;
+}
 function repList(){
   let l=visible().sort((a,b)=>b.createdAt-a.createdAt);
   if(rep.from) l=l.filter(r=>r.createdAt>=new Date(rep.from+'T00:00:00').getTime()); if(rep.to) l=l.filter(r=>r.createdAt<=new Date(rep.to+'T23:59:59').getTime());
@@ -3173,9 +3202,18 @@ function repList(){
   return l;
 }
 function viewReport(){
+  const deptSel='<div><label for="r-dept">Department</label><select id="r-dept"><option value="">All</option>'+['ALDS','CNG','HO'].map(d=>'<option value="'+d+'" '+(rep.dept===d?'selected':'')+'>'+d+'</option>').join('')+'</select></div>';
+  if(rep.dept==='CNG'){
+    const A=cngReportAOA(), n=Math.max(0,A.length-3);   // minus title row, header row, footer row
+    return '<div class="card pad" style="margin-bottom:16px"><div class="grid filters">'+deptSel+
+      '<div><label for="r-f">From</label><input id="r-f" type="date" value="'+rep.from+'"></div><div><label for="r-t">Until</label><input id="r-t" type="date" value="'+rep.to+'"></div></div>'+
+      '<div class="row actions" style="margin-top:14px;flex-wrap:wrap"><button class="btn primary" id="r-x">Download CNG report</button><button class="btn ghost sm" id="r-cl">Clear filters</button>'+
+      '<span class="hint summary" style="margin-left:auto">'+n+' CNG PO / WO in range</span></div></div>'+
+      '<div class="card pad"><h3>CNG department report</h3><p class="hint" style="margin-top:6px">Downloads one row per CNG PO / WO in your fixed format — indent no., amount, vendor, item, sub-division, and each approver&rsquo;s status, approval date and time taken (Pavneet &rarr; Harsh Mehta &rarr; Rajiv Shah &rarr; Hardik &rarr; Sarvesh). The Garuda columns (QR generated / executed / issued / consumed) will be added together with the Garuda feature.</p></div>';
+  }
   const l=repList(), ok=l.filter(r=>r.status==='Approved'), avg=ok.length?(ok.reduce((s,r)=>s+(r.closedAt-r.createdAt),0)/ok.length/864e5).toFixed(1):'—';
   const val=l.filter(r=>r.type==='workorder').reduce((s,r)=>s+(Number(r.f.amountPost)||0),0), opts=DB.users.map(u=>'<option value="'+u.id+'">'+esc(u.name)+'</option>').join('');
-  return '<div class="card pad" style="margin-bottom:16px"><div class="grid filters">'+
+  return '<div class="card pad" style="margin-bottom:16px"><div class="grid filters">'+deptSel+
     '<div><label for="r-f">From</label><input id="r-f" type="date" value="'+rep.from+'"></div><div><label for="r-t">Until</label><input id="r-t" type="date" value="'+rep.to+'"></div>'+
     '<div><label for="r-ty">Type</label><select id="r-ty"><option value="">Both</option><option value="indent" '+(rep.type==='indent'?'selected':'')+'>Indent</option><option value="workorder" '+(rep.type==='workorder'?'selected':'')+'>Work order</option></select></div>'+
     '<div><label for="r-s">Status</label><select id="r-s"><option value="">All</option>'+['In Progress','Info Requested','Approved','Rejected'].map(s=>'<option '+(rep.status===s?'selected':'')+'>'+s+'</option>').join('')+'</select></div>'+
@@ -3203,8 +3241,13 @@ function repRows(){
 }
 function wireReport(v){
   const set=(id,k)=>{const e=$(id,v);if(!e)return;if(rep[k])e.value=rep[k];e.onchange=()=>{rep[k]=e.value;render()}};
-  set('#r-f','from');set('#r-t','to');set('#r-ty','type');set('#r-s','status');set('#r-rq','requester');set('#r-ap','approver');
-  $('#r-cl',v).onclick=()=>{rep={from:'',to:'',status:'',type:'',requester:'',approver:''};render()};
+  set('#r-dept','dept');set('#r-f','from');set('#r-t','to');set('#r-ty','type');set('#r-s','status');set('#r-rq','requester');set('#r-ap','approver');
+  $('#r-cl',v).onclick=()=>{rep={from:'',to:'',status:'',type:'',requester:'',approver:'',dept:''};render()};
+  if(rep.dept==='CNG'){
+    $('#r-x',v).onclick=()=>{ const A=cngReportAOA(), wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(A);
+      XLSX.utils.book_append_sheet(wb,ws,'PENDING PO'); XLSX.writeFile(wb,'SETU-CNG-report-'+new Date().toISOString().slice(0,10)+'.xlsx'); toast('CNG report downloaded.','ok'); };
+    return;   // CNG view has no legacy list to wire
+  }
   $('#r-x',v).onclick=()=>{const R=repRows(), wb=XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(R.A),'Requests');XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(R.B),'Approval steps');
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(R.D),'Assigned tasks');XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(R.C),'Audit trail');
