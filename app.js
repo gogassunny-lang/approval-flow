@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v197';
+const APP_VER='v198';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -235,7 +235,8 @@ async function loadPeople(){
     SB.from('profile_change_requests').select('*').order('created_at',{ascending:false}).limit(300),
     SB.from('hier_suggestions').select('*').in('status',['open','conflict']),
     SB.from('org_settings').select('*').limit(1),
-    SB.from('company_numbers').select('id').limit(1)
+    SB.from('company_numbers').select('id').limit(1),
+    SB.from('dept_notify').select('*')
   ]);
   const bad=r.slice(0,5).find(x=>x.error); if(bad) throw bad.error;   // units is optional (table may not exist before migration 71)
   const [prof,tpl,dept,proj,st]=r.slice(0,5).map(x=>x.data||[]);
@@ -248,6 +249,8 @@ async function loadPeople(){
   DB.profReqs=opt(8).map(q=>({id:q.id,userId:q.user_id,field:q.field,oldValue:q.old_value||'',newValue:q.new_value||'',reason:q.reason||'',status:q.status,decidedName:q.decided_name||'',note:q.note||'',createdAt:ts(q.created_at)}));
   DB.hierSug=opt(9).map(g=>({id:g.id,personId:g.person_id,seniorId:g.senior_id,byUser:g.by_user,status:g.status,createdAt:ts(g.created_at)}));
   DB.org=opt(10)[0]||{hier_compulsory:false}; DB.orgReady=!!(r[10]&&!r[10].error); DB.aiReady=DB.orgReady&&typeof DB.org.ai_enabled==='boolean'; DB.numReady=!!(r[11]&&!r[11].error);
+  // 166: per-department pending-approval reminders (optional until migration 166 runs)
+  DB.deptNotify={}; DB.deptNotifyReady=!!(r[12]&&!r[12].error); opt(12).forEach(d=>{ DB.deptNotify[String(d.dept||'').trim().toUpperCase()]={enabled:!!d.enabled,tatDays:Number(d.tat_days)||0}; });
   DB.users=prof.map(p=>({id:p.id,name:p.name,email:p.email,empId:p.emp_id||'',role:p.role||'',phone:p.phone||'',photo:p.photo||'',location:p.location||'',handles:p.handles||'',hierFinal:!!p.hier_final,noSenior:!!p.no_senior,aiOn:!!p.ai_on,canRecord:!!p.can_record,voiceTask:!!p.voice_task,bepAccess:!!p.bep_access,joinedOn:p.joined_on||'',division:p.division||'',dept:p.dept||'',assistsId:p.assists_id||null,
     admin:p.is_admin,owner:!!p.is_owner,manager:p.is_manager,seeAll:p.see_all,gateman:!!p.gateman,gateOnly:!!p.gate_only,hrHead:!!p.hr_head,active:p.active,mustChange:!!p.must_change_password,pages:Array.isArray(p.pages)?p.pages:null,
     canCreateUsers:!!p.can_create_users,canManageUsers:!!p.can_manage_users,unit:p.unit||'',deptsVisible:Array.isArray(p.depts_visible)?p.depts_visible:[],garudaAccess:!!p.garuda_access,garudaStore:!!p.garuda_store,garudaSite:!!p.garuda_site,cngPo:!!p.cng_po,cngIndent:!!p.cng_indent,canReq:p.can_requisition!==false,garudaPages:Array.isArray(p.garuda_pages)?p.garuda_pages:null,reqAccounts:!!p.req_accounts,
@@ -561,6 +564,45 @@ const inChain=r=>r.requesterId===ME.id||r.chain.some(s=>s.userId===ME.id)||assig
 const visible=()=>DB.requests.slice();          // the database already filtered to what this person may see
 const myQueue=()=>DB.requests.filter(isMyTurn);
 const myStuck=()=>DB.requests.filter(needsMyInfo);
+// 166: per-department pending-approval reminders (doc item #3) --------------------
+const deptNotifyOf=d=>{ const k=String(d||'').trim().toUpperCase(); return (DB.deptNotify&&DB.deptNotify[k])||null; };
+const legacyBaseDept=r=>{ const c=r.f&&r.f.category; return (['O&M','Project','Retail'].indexOf(c)>-1)?'ALDS':(c||'ALDS'); };
+function myPendingReminders(){
+  if(!ME||!DB.deptNotify) return [];
+  const out=[];
+  // legacy indents / work orders on my desk
+  myQueue().forEach(r=>{ if(r.type!=='indent'&&r.type!=='workorder') return;
+    const base=legacyBaseDept(r), cfg=deptNotifyOf(base); if(!cfg||!cfg.enabled) return;
+    let last=r.createdAt; r.chain.forEach(s=>{ if(s&&s.actedAt&&s.actedAt>last) last=s.actedAt; });
+    const wait=daysBetween(last,Date.now()); if(wait<=cfg.tatDays) return;
+    out.push({ref:r.ref,title:docTitle(r),kind:typeLabel(r),dept:base,wait,route:{name:'detail',id:r.id}});
+  });
+  // flow indents / POs / WOs on my desk (ALDS / CNG / HO)
+  SETU_FLOWS().forEach(f=>{ if(!flowActionableByMe(f)) return;
+    const base=f.department||'ALDS', cfg=deptNotifyOf(base); if(!cfg||!cfg.enabled) return;
+    const wait=flowWaitDays(f); if(wait<=cfg.tatDays) return;
+    out.push({ref:f.ref,title:flowRemark(f)?remarkShort(flowRemark(f)):(f.title||f.ref),kind:flowHeadLabelF(f),dept:base,wait,route:{name:'flowdetail',id:f.id}});
+  });
+  // amendments waiting for my action
+  myAmends().forEach(m=>{ const fl=m.engine==='flow'?(DB.flows||[]).find(f=>f.id===m.requestId):null;
+    const base=(fl&&fl.department)||'ALDS', cfg=deptNotifyOf(base); if(!cfg||!cfg.enabled) return;
+    const wait=daysBetween(m.askedAt||Date.now(),Date.now()); if(wait<=cfg.tatDays) return;
+    out.push({ref:m.ref||'Amendment',title:'Amendment pending your action',kind:'Amendment',dept:base,wait,route:m.engine==='flow'?{name:'flowdetail',id:m.requestId}:{name:'detail',id:m.requestId}});
+  });
+  return out.sort((a,b)=>b.wait-a.wait);
+}
+let _remindersShown=false;
+function maybeShowReminders(){
+  if(_remindersShown||!ME||!DB.deptNotifyReady||DB.flowsPartial) return;   // wait until every file is loaded
+  const list=myPendingReminders(); if(!list.length) return;
+  _remindersShown=true;
+  const rows=list.slice(0,40).map(it=>'<button type="button" class="filerow" data-remgo="'+esc(it.route.name)+':'+esc(it.route.id)+'" style="width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);border-radius:0;cursor:pointer;padding:10px 4px;display:flex;gap:8px;align-items:flex-start"><div style="min-width:0;flex:1"><b>'+esc(it.title)+'</b><div class="hint">'+esc(it.ref)+' · '+esc(it.kind)+' · '+esc(it.dept)+'</div></div><div style="text-align:right;flex:none"><span class="tag t-hold">'+it.wait+' day'+(it.wait===1?'':'s')+'</span></div></button>').join('');
+  modal({title:'Pending your approval',cls:'sm',
+    body:'<p class="hint" style="margin-bottom:8px">These indents, work orders or amendments have been waiting on you past the set time. Please act on them.</p>'+rows,
+    footer:'<button class="btn ghost" data-x>Later</button>',
+    onOpen:(v,close)=>{ $$('[data-remgo]',v).forEach(b=>b.onclick=()=>{ const p=b.dataset.remgo, i=p.indexOf(':'), n=p.slice(0,i), id=p.slice(i+1); close(); go({name:n,id}); }); }
+  });
+}
 // item 8 (legacy): requests I parked by asking someone — off my "Waiting on me", shown here until they reply
 const legacyAwaiting=()=>DB.requests.filter(r=>r.status==='Info Requested'&&r.chain[r.infoStep]&&r.chain[r.infoStep].userId===ME.id&&!needsMyInfo(r));
 function legacyAwaitingSection(){
@@ -1928,6 +1970,7 @@ function render(){
   const v=$('#view');
   try{ const dr=draftsTake(v); renderRoute(v); if(DB.flowsPartial&&ROUTE.name!=='garuda') v.insertAdjacentHTML('afterbegin',bootBarHTML()); draftsPut(v,dr); hierNudge(v); askPaint(); if(FUN.thought&&(ROUTE.name==='dash'||ROUTE.name==='gate')) v.insertAdjacentHTML('afterbegin',funThoughtHTML()); }
   catch(e){ console.error(e); v.innerHTML='<div class="card pad"><h3>This page could not be drawn</h3><p class="hint" style="margin-top:6px">Something on this page is unexpected. Go back and try again; if it keeps happening, tell the super admin which page.</p><div class="hint" style="margin-top:8px;font-size:11px">'+esc(String((e&&e.message)||e))+'</div><button class="btn sm" style="margin-top:10px" onclick="go({name:\'dash\'})">Back to dashboard</button></div>'; }
+  if(ROUTE.name==='dash') maybeShowReminders();   // 166: pop-up for items pending on me past the department TAT
 }
 function renderRoute(v){
   switch(ROUTE.name){
@@ -5314,6 +5357,7 @@ function viewPeople(){
      '<div id="p-namemap" style="margin-top:12px"><p class="hint">Loading…</p></div></div>':'')+
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Bulk set “Reports to”</h3><p class="hint" style="margin-top:5px">Upload a sheet with two columns — the <b>person</b> and their <b>manager</b> — each by employee code or name. Headers like “Employee”/“Name” and “Manager”/“Reports to” are detected automatically. This is what makes hierarchy-ordered tagging and teams work.</p><div id="p-mgrupload" style="margin-top:12px"></div><div id="p-mgrres" style="margin-top:10px"></div></div>':'')+
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Data departments (ALDS / CNG…)</h3><p class="hint" style="margin-top:5px">These decide what data each person sees. A person only sees their own department’s indents and PO/WO flows (gate pass stays open to everyone). Set a person’s department in their <b>Edit</b>, or in bulk below. ALDS is the default.</p><div class="row" style="flex-wrap:wrap;gap:7px;margin-top:12px">'+WALL_DEPTS().map(d=>'<span class="tag '+(d==='ALDS'?'t-wait':'t-hold')+'">'+esc(d)+'</span>').join('')+'</div><div class="row" style="gap:8px;margin-top:14px"><input id="un-new" type="text" placeholder="New department name" style="max-width:280px"><button class="btn sm" id="un-add">Create department</button></div></div>':'')+
+   (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Pending-approval reminders (pop-up)</h3><p class="hint" style="margin-top:5px">Turn on an in-app pop-up for a department. When an <b>indent, work order or amendment</b> of that department has been waiting on a person for more than the set number of days, they see a reminder when they open SETU, and it keeps showing until they act on it.</p><table style="margin-top:12px;width:100%"><thead><tr><th style="text-align:left;padding:4px 6px">Department</th><th style="text-align:left;padding:4px 6px">Remind</th><th style="text-align:left;padding:4px 6px">After (days)</th></tr></thead><tbody>'+WALL_DEPTS().map(d=>{ const c=DB.deptNotify&&DB.deptNotify[String(d).toUpperCase()]; return '<tr data-dn="'+esc(d)+'"><td style="padding:4px 6px"><b>'+esc(d)+'</b></td><td style="padding:4px 6px"><input type="checkbox" class="dn-on" style="width:auto" '+(c&&c.enabled?'checked':'')+'></td><td style="padding:4px 6px"><input type="number" class="dn-days" min="0" step="1" value="'+((c&&c.tatDays!=null)?c.tatDays:2)+'" style="width:90px"></td></tr>'; }).join('')+'</tbody></table><div class="row" style="gap:8px;margin-top:12px;align-items:center"><button class="btn primary sm" id="dn-save">Save reminders</button><span id="dn-res" class="hint"></span></div></div>':'')+
    (ME.admin?'<div class="card pad" style="margin-top:16px"><h3>Bulk set department</h3><p class="hint" style="margin-top:5px">Move many people into a department at once. Paste their <b>emails</b> or <b>employee IDs</b> (or names), one per line — email or ID is safest when names repeat. Pick the department and apply.</p><div class="row" style="gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap"><label style="margin:0;font-weight:600">Department</label><select id="bd-dept" style="max-width:220px">'+WALL_DEPTS().map(d=>'<option '+(d==='CNG'?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><button class="btn primary sm" id="bd-go">Set department</button></div><textarea id="bd-list" rows="5" placeholder="one email / employee ID / name per line" style="margin-top:10px;width:100%"></textarea><div id="bd-res" style="margin-top:8px"></div></div>':'')+
    (ME.owner&&DB.waCfg!==false?waCardHTML():'')+
    '<div class="grid g2" style="margin-top:16px;align-items:start"><div class="card pad"><h3>Station master</h3><p class="hint" style="margin-top:5px">'+STATIONS.length+' stations loaded.'+(ME.admin?' Upload a replacement to refresh the list — the columns must stay ERP Code, Station Name, State.':'')+'</p>'+(ME.admin?'<div id="p-mast" style="margin-top:12px"></div>':'')+'</div>'+
@@ -5497,6 +5541,12 @@ function wirePeople(v){
   if($('#un-add',v)) $('#un-add',v).onclick=async()=>{
     const nm=($('#un-new',v).value||'').trim(); if(nm.length<2) return toast('Enter a department name.','bad');
     try{ await rpc('add_unit',{p_name:nm}); await load(['people']); toast('Department “'+nm+'” created.','ok'); render(); }catch(e){ fail(e); } };
+  if($('#dn-save',v)) $('#dn-save',v).onclick=async()=>{
+    const btn=$('#dn-save',v), res=$('#dn-res',v); btn.disabled=true; if(res) res.textContent='Saving…';
+    try{ for(const tr of $$('tr[data-dn]',v)){ const d=tr.dataset.dn, on=$('.dn-on',tr).checked, days=Math.max(0,parseInt(($('.dn-days',tr).value||'0'),10)||0);
+        await rpc('dept_notify_set',{p_dept:d,p_enabled:on,p_tat_days:days}); }
+      await load(['people']); toast('Reminder settings saved.','ok'); render(); }
+    catch(e){ fail(e); } finally{ btn.disabled=false; } };
   if($('#bd-go',v)) $('#bd-go',v).onclick=async()=>{
     const dept=$('#bd-dept',v).value;
     const people=($('#bd-list',v).value||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
