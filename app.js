@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v196';
+const APP_VER='v197';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2505,7 +2505,7 @@ function afItems(){
     const pay=f.steps.filter(s=>/^pay\d*$/.test(s.branch||'')), goods=f.steps.filter(s=>s.branch==='goods'), allDone=L=>L.length>0&&L.every(s=>s.status==='done'||s.status==='skipped');
     const amount=Number(F.amountPost||F.amount), vendor=String(F.vendorName||'').trim(), held=flowHeld(f)||live.some(s=>s.onHold), info=live.some(s=>s.infoRequested);
     const extra=Object.keys(F).map(k=>F[k]).filter(v=>typeof v==='string'||typeof v==='number').join(' '), who=holders.map(id=>user(id).name);
-    out.push({src:'flow',id:f.id,kind:f.head==='WO'?'wo':'po',title:flowRemark(f)?remarkShort(flowRemark(f)):(f.title||f.ref),ref:f.ref,kindLabel:flowHeadLabelF(f),dept,createdAt:f.createdAt,by:f.requesterId,
+    out.push({src:'flow',id:f.id,kind:f.head==='WO'?'wo':cngMulti(f)?'indent':'po',title:flowRemark(f)?remarkShort(flowRemark(f)):(f.title||f.ref),ref:f.ref,kindLabel:flowHeadLabelF(f),dept,createdAt:f.createdAt,by:f.requesterId,
       status:f.status==='completed'?'done':f.status==='cancelled'?'cancelled':held?'hold':info?'info':'progress',
       stages:run?stages:[],holders:run?holders:[],amount:isFinite(amount)&&amount>0?amount:null,vendor,pay:f.paGate&&(f.paTerms||f.paType)?{terms:f.paTerms,type:f.paType}:null,wait:run?flowWaitDays(f):0,dec,
       held:run&&held,amend:!!f.amendId||am.some(m=>m.engine==='flow'&&m.requestId===f.id),xc:run&&(info||f.steps.some(s=>s.isDetour&&(s.status==='pending'||s.status==='waiting'))),
