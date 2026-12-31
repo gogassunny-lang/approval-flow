@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v201';
+const APP_VER='v202';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -1851,6 +1851,7 @@ const PAGES=[
   {k:'people',label:'People & masters',grp:'Records'},
   {k:'org',label:'Org & profiles',grp:'Records',when:()=>DB.orgReady&&(ME.admin||ME.owner),badge:()=>orgBadge()},
   {k:'garuda',label:'Garuda (CNG stock)',grp:'Records',when:()=>canUseGaruda()},
+  {k:'facility',label:'Facility checklist',grp:'Records',when:()=>ME.admin||ME.owner},
   {k:'usage',label:'Usage',grp:'Records',when:()=>ME.admin||ME.seeAll},
   {k:'fun',label:'Celebrations & Fun',grp:'Records',when:()=>ME.owner}
 ];
@@ -1860,6 +1861,93 @@ const garPageOK=(k,u)=>{ u=u||ME; return !!(u&&(u.owner||!Array.isArray(u.garuda
 const GAR_NAV=()=>GAR_ALL().filter(c=>garPageOK(c[0]));
 function garExit(){ go({name:'dash'}); }
 function garGo(col){ garDelSel.clear(); garudaTab=col; garudaStationSel=''; garudaItemSel=''; paintNav(); render(); }
+// ============================================================
+//  Facility checklist — Stage 1: master data + admin + per-equipment permissions (169)
+// ============================================================
+let facLoaded=false, facLoading=false, facErr='', facQ='';
+async function loadFacility(force){
+  if(facLoading||(facLoaded&&!force)) return;
+  facLoading=true; facErr='';
+  try{
+    const [eq,pp]=await Promise.all([
+      SB.from('fac_equipment').select('*').order('category').order('sort'),
+      SB.from('fac_equipment_person').select('equipment_id,user_id')
+    ]);
+    if(eq.error) throw eq.error;
+    DB.facEquip=(eq.data||[]).map(e=>({id:e.id,category:e.category,name:e.name,location:e.location||'',qty:e.qty||'',vendor:e.vendor||'',contact:e.contact||'',freq:e.freq||'',last:e.last_service||'',next:e.next_service||'',checks:e.checks||'',active:e.active!==false,sort:e.sort||0}));
+    DB.facPerson={}; ((pp&&!pp.error&&pp.data)||[]).forEach(r=>{ (DB.facPerson[r.equipment_id]=DB.facPerson[r.equipment_id]||[]).push(r.user_id); });
+    facLoaded=true;
+  }catch(e){ facErr=(e&&e.message)||'Could not load the facility master'; }
+  finally{ facLoading=false; if(ROUTE.name==='facility'&&!typingInView()) render(); }
+}
+const facCats=()=>[...new Set((DB.facEquip||[]).map(e=>e.category))];
+function viewFacility(){
+  if(!facLoaded){ if(!facLoading) loadFacility(); return '<div class="card pad"><p class="hint" style="margin:0">'+(facErr?esc(facErr):'Loading the facility master…')+'</p></div>'; }
+  const q=facQ.trim().toLowerCase();
+  let list=(DB.facEquip||[]).slice();
+  if(q) list=list.filter(e=>(e.category+' '+e.name+' '+e.location+' '+e.vendor).toLowerCase().includes(q));
+  const cats=[...new Set(list.map(e=>e.category))];
+  const head='<div class="card pad" style="margin-bottom:14px"><div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><input id="fac-q" type="search" placeholder="Search category, equipment, location or vendor" value="'+esc(facQ)+'" style="flex:1;min-width:220px"><span class="tag t-prog" style="align-self:center">'+(DB.facEquip||[]).length+' equipment · '+facCats().length+' categories</span><button class="btn sm" id="fac-add">＋ Add equipment</button></div></div>';
+  if(!cats.length) return head+'<div class="card"><div class="empty" style="padding:24px"><h3>'+(((DB.facEquip||[]).length)?'Nothing matches':'No equipment yet')+'</h3></div></div>';
+  const body=cats.map(cat=>{
+    const items=list.filter(e=>e.category===cat);
+    const rows=items.map(e=>{ const np=(DB.facPerson[e.id]||[]).length;
+      return '<tr><td><b>'+esc(e.name)+'</b><div class="hint">'+esc(e.location||'—')+(e.qty?' · qty '+esc(e.qty):'')+'</div></td>'+
+        '<td class="hint meta">'+esc(e.vendor||'—')+(e.contact?'<div>'+esc(e.contact)+'</div>':'')+'</td>'+
+        '<td class="hint meta">'+esc(e.freq||'—')+(e.next?'<div>next: '+esc(fmtD(ts(e.next)))+'</div>':'')+'</td>'+
+        '<td style="text-align:right;white-space:nowrap"><button class="btn ghost sm" data-facwho="'+e.id+'" title="Who may tick this">👤 '+(np||0)+'</button> <button class="btn sm" data-facedit="'+e.id+'">✎ Edit</button></td></tr>';
+    }).join('');
+    return '<div class="card" style="margin-bottom:14px"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line)"><h3 style="margin:0">'+esc(cat)+'</h3><span class="hint" style="margin-left:auto;align-self:center">'+items.length+'</span></div>'+
+      '<table class="cards"><thead><tr><th>Equipment</th><th>Vendor</th><th>Service</th><th style="text-align:right">Who ticks / edit</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+  }).join('');
+  return head+body;
+}
+function facEditDialog(id){
+  const e=id?(DB.facEquip||[]).find(x=>x.id===id):null;
+  const cats=facCats(), f=e||{category:cats[0]||'',name:'',location:'',qty:'',vendor:'',contact:'',freq:'',last:'',next:'',checks:''};
+  const fld=(l,id2,val,t)=>'<div><label for="'+id2+'">'+l+'</label><input id="'+id2+'" type="'+(t||'text')+'" value="'+esc(val||'')+'"></div>';
+  modal({title:e?'Edit equipment':'Add equipment',
+    body:'<div class="grid g2"><div><label for="fe-cat">Category</label><input id="fe-cat" list="fe-cats" value="'+esc(f.category)+'"><datalist id="fe-cats">'+cats.map(c=>'<option value="'+esc(c)+'">').join('')+'</datalist></div>'+fld('Equipment name','fe-name',f.name)+'</div>'+
+      '<div class="grid g3">'+fld('Location / floor','fe-loc',f.location)+fld('Quantity','fe-qty',f.qty)+fld('Service frequency','fe-freq',f.freq)+'</div>'+
+      '<div class="grid g2">'+fld('Vendor','fe-vendor',f.vendor)+fld('Vendor contact','fe-contact',f.contact)+'</div>'+
+      '<div class="grid g2">'+fld('Last service date','fe-last',(f.last||'').slice(0,10),'date')+fld('Next service due','fe-next',(f.next||'').slice(0,10),'date')+'</div>'+
+      '<div style="margin-top:10px"><label for="fe-checks">Daily check-points (one per line)</label><textarea id="fe-checks" rows="7">'+esc(f.checks)+'</textarea></div>',
+    footer:(e?'<button class="btn ghost" id="fe-del" style="color:var(--stop)">Delete</button>':'')+'<span style="flex:1"></span><button class="btn ghost" data-x>Cancel</button><button class="btn primary" id="fe-save">Save</button>',
+    onOpen:(v,close)=>{
+      $('#fe-save',v).onclick=async()=>{ busy(true);
+        try{ await rpc('fac_equipment_save',{p_id:e?e.id:null,p_category:$('#fe-cat',v).value,p_name:$('#fe-name',v).value,p_location:$('#fe-loc',v).value,p_qty:$('#fe-qty',v).value,p_vendor:$('#fe-vendor',v).value,p_contact:$('#fe-contact',v).value,p_freq:$('#fe-freq',v).value,p_last:$('#fe-last',v).value||null,p_next:$('#fe-next',v).value||null,p_checks:$('#fe-checks',v).value});
+          await loadFacility(true); close(); render(); toast('Saved.','ok'); }
+        catch(err){ fail(err); } finally{ busy(false); } };
+      if($('#fe-del',v)){ let armed=false; $('#fe-del',v).onclick=async()=>{ const b=$('#fe-del',v); if(!armed){ armed=true; b.textContent='Confirm delete'; return; } busy(true);
+        try{ await rpc('fac_equipment_delete',{p_id:e.id}); await loadFacility(true); close(); render(); toast('Deleted.','ok'); }catch(err){ fail(err);} finally{ busy(false);} }; }
+    }
+  });
+}
+function facWhoDialog(id){
+  const e=(DB.facEquip||[]).find(x=>x.id===id); if(!e) return;
+  const chosen=new Set(DB.facPerson[id]||[]);
+  const people=DB.users.filter(u=>u.active).sort((a,b)=>a.name.localeCompare(b.name));
+  modal({title:'Who can tick — '+e.name,
+    body:'<p class="hint" style="margin-bottom:8px">Tick the people allowed to mark <b>'+esc(e.name)+'</b> done each day.</p>'+
+      '<input id="fw-q" type="search" placeholder="Search a name" style="width:100%;margin-bottom:8px">'+
+      '<div id="fw-list" style="max-height:340px;overflow:auto">'+people.map(u=>'<label class="fw-row" data-nm="'+esc(u.name.toLowerCase())+'" style="display:flex;gap:8px;align-items:center;padding:6px 2px;border-bottom:1px solid var(--line);margin:0"><input type="checkbox" class="fw-ck" value="'+u.id+'" style="width:auto" '+(chosen.has(u.id)?'checked':'')+'> <span>'+esc(u.name)+'<span class="hint"> · '+esc(u.dept||u.role||'')+'</span></span></label>').join('')+'</div>',
+    footer:'<span id="fw-n" class="hint" style="flex:1;align-self:center">'+chosen.size+' selected</span><button class="btn ghost" data-x>Cancel</button><button class="btn primary" id="fw-save">Save</button>',
+    onOpen:(v,close)=>{
+      const upd=()=>{ $('#fw-n',v).textContent=$$('.fw-ck:checked',v).length+' selected'; };
+      $$('.fw-ck',v).forEach(c=>c.onchange=upd);
+      $('#fw-q',v).oninput=e2=>{ const qq=e2.target.value.toLowerCase(); $$('.fw-row',v).forEach(r=>{ r.style.display=r.dataset.nm.includes(qq)?'':'none'; }); };
+      $('#fw-save',v).onclick=async()=>{ const ids=$$('.fw-ck:checked',v).map(c=>c.value); busy(true);
+        try{ await rpc('fac_person_set',{p_equipment:id,p_users:ids}); await loadFacility(true); close(); render(); toast('Saved.','ok'); }
+        catch(err){ fail(err);} finally{ busy(false);} };
+    }
+  });
+}
+function wireFacility(v){
+  const q=$('#fac-q',v); if(q) q.oninput=()=>{ facQ=q.value; const p=q.selectionStart; render(); const n=$('#fac-q'); if(n){ n.focus(); try{ n.setSelectionRange(p,p); }catch(_){} } };
+  if($('#fac-add',v)) $('#fac-add',v).onclick=()=>facEditDialog(null);
+  $$('[data-facedit]',v).forEach(b=>b.onclick=()=>facEditDialog(b.dataset.facedit));
+  $$('[data-facwho]',v).forEach(b=>b.onclick=()=>facWhoDialog(b.dataset.facwho));
+}
 function paintNav(){
   if(!ME) return;
   if(ROUTE.name==='garuda'){
@@ -2000,6 +2088,7 @@ function renderRoute(v){
     case 'all': v.innerHTML=viewAll(); wireAll(v);
       head(ME.admin||ME.seeAll?'All requests':'Requests I can see',ME.admin||ME.seeAll?'One list for every file in the system: custom chains, PO / WO flows and requisitions':'One list for every file you raised, approve, or are on'); break;
     case 'report': v.innerHTML=viewReport(); wireReport(v); head('Reports','Filter the record and download it'); break;
+    case 'facility': if(!(ME.admin||ME.owner)){ROUTE={name:'dash'};return render();} v.innerHTML=viewFacility(); wireFacility(v); head('Facility checklist','Equipment master, check-points and who ticks each one'); break;
     case 'usage': ensureUsage(); v.innerHTML=viewUsage(); wireUsage(v); break;
     case 'overview': ensureUsage(); v.innerHTML=viewOverview(); wireOverview(v); break;
     case 'assist': v.innerHTML=viewAssist(); wireAssist(v); break;
