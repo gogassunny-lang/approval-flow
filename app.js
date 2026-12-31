@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v202';
+const APP_VER='v203';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -236,7 +236,8 @@ async function loadPeople(){
     SB.from('hier_suggestions').select('*').in('status',['open','conflict']),
     SB.from('org_settings').select('*').limit(1),
     SB.from('company_numbers').select('id').limit(1),
-    SB.from('dept_notify').select('*')
+    SB.from('dept_notify').select('*'),
+    SB.rpc('fac_i_check')
   ]);
   const bad=r.slice(0,5).find(x=>x.error); if(bad) throw bad.error;   // units is optional (table may not exist before migration 71)
   const [prof,tpl,dept,proj,st]=r.slice(0,5).map(x=>x.data||[]);
@@ -251,6 +252,7 @@ async function loadPeople(){
   DB.org=opt(10)[0]||{hier_compulsory:false}; DB.orgReady=!!(r[10]&&!r[10].error); DB.aiReady=DB.orgReady&&typeof DB.org.ai_enabled==='boolean'; DB.numReady=!!(r[11]&&!r[11].error);
   // 166: per-department pending-approval reminders (optional until migration 166 runs)
   DB.deptNotify={}; DB.deptNotifyReady=!!(r[12]&&!r[12].error); opt(12).forEach(d=>{ DB.deptNotify[String(d.dept||'').trim().toUpperCase()]={enabled:!!d.enabled,tatDays:Number(d.tat_days)||0}; });
+  DB.facMine=(r[13]&&!r[13].error)?(r[13].data===true):false;   // 170: does this person do any facility checks (for the menu)
   DB.users=prof.map(p=>({id:p.id,name:p.name,email:p.email,empId:p.emp_id||'',role:p.role||'',phone:p.phone||'',photo:p.photo||'',location:p.location||'',handles:p.handles||'',hierFinal:!!p.hier_final,noSenior:!!p.no_senior,aiOn:!!p.ai_on,canRecord:!!p.can_record,voiceTask:!!p.voice_task,bepAccess:!!p.bep_access,joinedOn:p.joined_on||'',division:p.division||'',dept:p.dept||'',assistsId:p.assists_id||null,
     admin:p.is_admin,owner:!!p.is_owner,manager:p.is_manager,seeAll:p.see_all,gateman:!!p.gateman,gateOnly:!!p.gate_only,hrHead:!!p.hr_head,active:p.active,mustChange:!!p.must_change_password,pages:Array.isArray(p.pages)?p.pages:null,
     canCreateUsers:!!p.can_create_users,canManageUsers:!!p.can_manage_users,unit:p.unit||'',deptsVisible:Array.isArray(p.depts_visible)?p.depts_visible:[],garudaAccess:!!p.garuda_access,garudaStore:!!p.garuda_store,garudaSite:!!p.garuda_site,cngPo:!!p.cng_po,cngIndent:!!p.cng_indent,canReq:p.can_requisition!==false,garudaPages:Array.isArray(p.garuda_pages)?p.garuda_pages:null,reqAccounts:!!p.req_accounts,
@@ -1851,7 +1853,7 @@ const PAGES=[
   {k:'people',label:'People & masters',grp:'Records'},
   {k:'org',label:'Org & profiles',grp:'Records',when:()=>DB.orgReady&&(ME.admin||ME.owner),badge:()=>orgBadge()},
   {k:'garuda',label:'Garuda (CNG stock)',grp:'Records',when:()=>canUseGaruda()},
-  {k:'facility',label:'Facility checklist',grp:'Records',when:()=>ME.admin||ME.owner},
+  {k:'facility',label:'Facility checklist',grp:'Records',when:()=>ME.admin||ME.owner||DB.facMine===true},
   {k:'usage',label:'Usage',grp:'Records',when:()=>ME.admin||ME.seeAll},
   {k:'fun',label:'Celebrations & Fun',grp:'Records',when:()=>ME.owner}
 ];
@@ -1869,20 +1871,60 @@ async function loadFacility(force){
   if(facLoading||(facLoaded&&!force)) return;
   facLoading=true; facErr='';
   try{
-    const [eq,pp]=await Promise.all([
+    const [eq,pp,cl]=await Promise.all([
       SB.from('fac_equipment').select('*').order('category').order('sort'),
-      SB.from('fac_equipment_person').select('equipment_id,user_id')
+      SB.from('fac_equipment_person').select('equipment_id,user_id'),
+      SB.from('fac_check_log').select('equipment_id,done_by,done_by_name,done_at,remark,photos').eq('day', DAY())
     ]);
     if(eq.error) throw eq.error;
     DB.facEquip=(eq.data||[]).map(e=>({id:e.id,category:e.category,name:e.name,location:e.location||'',qty:e.qty||'',vendor:e.vendor||'',contact:e.contact||'',freq:e.freq||'',last:e.last_service||'',next:e.next_service||'',checks:e.checks||'',active:e.active!==false,sort:e.sort||0}));
     DB.facPerson={}; ((pp&&!pp.error&&pp.data)||[]).forEach(r=>{ (DB.facPerson[r.equipment_id]=DB.facPerson[r.equipment_id]||[]).push(r.user_id); });
+    DB.facToday={}; ((cl&&!cl.error&&cl.data)||[]).forEach(r=>{ DB.facToday[r.equipment_id]={by:r.done_by,byName:r.done_by_name||'',at:r.done_at,remark:r.remark||'',photos:Array.isArray(r.photos)?r.photos:[]}; });
     facLoaded=true;
   }catch(e){ facErr=(e&&e.message)||'Could not load the facility master'; }
   finally{ facLoading=false; if(ROUTE.name==='facility'&&!typingInView()) render(); }
 }
 const facCats=()=>[...new Set((DB.facEquip||[]).map(e=>e.category))];
+let facTab='daily';
+const facIsAdmin=()=>!!(ME&&(ME.admin||ME.owner));
+const facCanTick=e=>facIsAdmin()||((DB.facPerson[e.id]||[]).indexOf(ME.id)>-1);
 function viewFacility(){
-  if(!facLoaded){ if(!facLoading) loadFacility(); return '<div class="card pad"><p class="hint" style="margin:0">'+(facErr?esc(facErr):'Loading the facility master…')+'</p></div>'; }
+  if(!facLoaded){ if(!facLoading) loadFacility(); return '<div class="card pad"><p class="hint" style="margin:0">'+(facErr?esc(facErr):'Loading the facility checklist…')+'</p></div>'; }
+  if(!facIsAdmin()) facTab='daily';
+  const tabs=facIsAdmin()?'<div class="seg" style="margin-bottom:14px"><button type="button" data-factab="daily" class="'+(facTab==='daily'?'on':'')+'">Daily checklist</button><button type="button" data-factab="master" class="'+(facTab==='master'?'on':'')+'">Master &amp; permissions</button></div>':'';
+  return tabs+(facTab==='master'&&facIsAdmin()?facMasterHTML():facDailyHTML());
+}
+// Stage 2 — today's checklist for the people authorised on each equipment
+function facDailyHTML(){
+  const today=DAY();
+  let list=(DB.facEquip||[]).filter(e=>e.active&&facCanTick(e));
+  const q=facQ.trim().toLowerCase();
+  if(q) list=list.filter(e=>(e.category+' '+e.name+' '+e.location).toLowerCase().includes(q));
+  const done=list.filter(e=>DB.facToday[e.id]).length, tot=list.length;
+  const head='<div class="card pad" style="margin-bottom:14px"><div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><div style="flex:1;min-width:160px"><h3 style="margin:0">Today — '+esc(fmtD(Date.now()))+'</h3><div class="hint">'+done+' of '+tot+' done'+(tot?' · '+Math.round(done*100/tot)+'%':'')+'</div></div>'+
+    '<input id="fac-q" type="search" placeholder="Search equipment" value="'+esc(facQ)+'" style="flex:1;min-width:160px"><button class="btn sm" id="fac-task">＋ Assign a task</button></div></div>';
+  if(!tot) return head+'<div class="card"><div class="empty" style="padding:24px"><h3>'+(q?'Nothing matches':'No equipment assigned to you')+'</h3><p class="hint">'+(q?'':'An admin sets who ticks each equipment under People & masters → Facility checklist.')+'</p></div></div>';
+  const cats=[...new Set(list.map(e=>e.category))];
+  const body=cats.map(cat=>{
+    const items=list.filter(e=>e.category===cat);
+    const rows=items.map(e=>{ const d=DB.facToday[e.id], ph=(d&&d.photos||[]);
+      const cp=String(e.checks||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      const status=d
+        ? '<span class="tag t-ok">✓ Done</span><div class="hint" style="margin-top:3px">by '+esc(d.byName||'—')+' at '+esc(new Date(d.at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}))+(d.remark?' · '+esc(d.remark):'')+'</div>'+(ph.length?'<div class="hint">'+ph.map(p=>'<a href="#" data-facfile="'+esc(p.path)+'" data-facname="'+esc(p.name||'photo')+'">📎 '+esc(p.name||'photo')+'</a>').join(' · ')+'</div>':'')
+        : '<span class="tag t-hold">Pending</span>';
+      const acts=d
+        ? '<button class="btn ghost sm" data-facundo="'+e.id+'">Undo</button> <button class="btn ghost sm" data-facextra="'+e.id+'">📝 Extra work</button>'
+        : '<button class="btn primary sm" data-facdone="'+e.id+'">Mark done</button> <button class="btn ghost sm" data-facextra="'+e.id+'">📝 Extra work</button>';
+      return '<div style="padding:12px 16px;border-top:1px solid var(--line)"><div class="row" style="gap:10px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1;min-width:180px"><b>'+esc(e.name)+'</b> <span class="hint">· '+esc(e.location||'')+'</span>'+
+        (cp.length?'<details style="margin-top:4px"><summary class="hint" style="cursor:pointer">Check points ('+cp.length+')</summary><ul style="margin:6px 0 0;padding-left:18px">'+cp.map(x=>'<li class="hint">'+esc(x.replace(/^•\s*/,''))+'</li>').join('')+'</ul></details>':'')+
+        '<div style="margin-top:6px">'+status+'</div></div><div style="flex:none;text-align:right">'+acts+'</div></div></div>';
+    }).join('');
+    return '<div class="card" style="margin-bottom:14px"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line)"><h3 style="margin:0">'+esc(cat)+'</h3><span class="hint" style="margin-left:auto;align-self:center">'+items.filter(e=>DB.facToday[e.id]).length+' / '+items.length+'</span></div>'+rows+'</div>';
+  }).join('');
+  return head+body;
+}
+// admin master + permissions (Stage 1 content)
+function facMasterHTML(){
   const q=facQ.trim().toLowerCase();
   let list=(DB.facEquip||[]).slice();
   if(q) list=list.filter(e=>(e.category+' '+e.name+' '+e.location+' '+e.vendor).toLowerCase().includes(q));
@@ -1901,6 +1943,36 @@ function viewFacility(){
       '<table class="cards"><thead><tr><th>Equipment</th><th>Vendor</th><th>Service</th><th style="text-align:right">Who ticks / edit</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
   }).join('');
   return head+body;
+}
+function facDoneDialog(id){
+  const e=(DB.facEquip||[]).find(x=>x.id===id); if(!e) return;
+  const cp=String(e.checks||'').split(/\r?\n/).map(s=>s.trim().replace(/^•\s*/,'')).filter(Boolean);
+  const d=DB.facToday[id];
+  modal({title:'Mark done — '+e.name,
+    body:(cp.length?'<p class="hint" style="margin:0 0 6px">Please verify:</p><ul style="margin:0 0 10px;padding-left:18px">'+cp.map(x=>'<li class="hint">'+esc(x)+'</li>').join('')+'</ul>':'')+
+      '<div><label for="fd-rem">Remark (optional)</label><input id="fd-rem" type="text" value="'+esc(d&&d.remark||'')+'"></div>'+
+      '<div style="margin-top:10px"><label>Photo (optional)</label><div id="fd-up" style="margin-top:6px"></div></div>',
+    footer:'<button class="btn ghost" data-x>Cancel</button><button class="btn primary" id="fd-go">Mark done</button>',
+    onOpen:(v,close)=>{ const list=[]; uploader($('#fd-up',v),list,{mode:'support',camera:true,single:false,label:'Add a photo (optional)'});
+      $('#fd-go',v).onclick=async()=>{ busy(true);
+        try{ await rpc('fac_check_done',{p_equipment:id,p_remark:$('#fd-rem',v).value,p_photos:list.map(f=>({name:f.name,path:f.path}))}); await loadFacility(true); close(); render(); toast('Marked done.','ok'); }
+        catch(err){ fail(err); } finally{ busy(false); } };
+    }
+  });
+}
+function facExtraDialog(id){
+  const e=(DB.facEquip||[]).find(x=>x.id===id); if(!e) return;
+  modal({title:'Extra work — '+e.name,
+    body:'<p class="hint" style="margin:0 0 8px">Record any extra work done on this equipment. Add a note and/or attach photos or files (a voice note can be attached as a file).</p>'+
+      '<div><label for="fx-note">Note</label><textarea id="fx-note" rows="4"></textarea></div>'+
+      '<div style="margin-top:10px"><label>Attachments (optional)</label><div id="fx-up" style="margin-top:6px"></div></div>',
+    footer:'<button class="btn ghost" data-x>Cancel</button><button class="btn primary" id="fx-go">Save</button>',
+    onOpen:(v,close)=>{ const list=[]; uploader($('#fx-up',v),list,{mode:'support',camera:true,label:'Attach photos or files (optional)'});
+      $('#fx-go',v).onclick=async()=>{ busy(true);
+        try{ await rpc('fac_extra_add',{p_equipment:id,p_note:$('#fx-note',v).value,p_files:list.map(f=>({name:f.name,path:f.path}))}); close(); toast('Saved.','ok'); }
+        catch(err){ fail(err); } finally{ busy(false); } };
+    }
+  });
 }
 function facEditDialog(id){
   const e=id?(DB.facEquip||[]).find(x=>x.id===id):null;
@@ -1943,10 +2015,16 @@ function facWhoDialog(id){
   });
 }
 function wireFacility(v){
+  $$('[data-factab]',v).forEach(b=>b.onclick=()=>{ facTab=b.dataset.factab; render(); });
   const q=$('#fac-q',v); if(q) q.oninput=()=>{ facQ=q.value; const p=q.selectionStart; render(); const n=$('#fac-q'); if(n){ n.focus(); try{ n.setSelectionRange(p,p); }catch(_){} } };
   if($('#fac-add',v)) $('#fac-add',v).onclick=()=>facEditDialog(null);
+  if($('#fac-task',v)) $('#fac-task',v).onclick=()=>wtNewDialog();
   $$('[data-facedit]',v).forEach(b=>b.onclick=()=>facEditDialog(b.dataset.facedit));
   $$('[data-facwho]',v).forEach(b=>b.onclick=()=>facWhoDialog(b.dataset.facwho));
+  $$('[data-facdone]',v).forEach(b=>b.onclick=()=>facDoneDialog(b.dataset.facdone));
+  $$('[data-facextra]',v).forEach(b=>b.onclick=()=>facExtraDialog(b.dataset.facextra));
+  $$('[data-facundo]',v).forEach(b=>b.onclick=()=>{ const id=b.dataset.facundo; busy(true); (async()=>{ try{ await rpc('fac_check_undo',{p_equipment:id}); await loadFacility(true); render(); toast('Undone.','ok'); }catch(e){ fail(e);} finally{ busy(false);} })(); });
+  $$('[data-facfile]',v).forEach(a=>a.onclick=async e2=>{ e2.preventDefault(); busy(true); try{ const blob=await fetchFile({path:a.dataset.facfile}); const url=URL.createObjectURL(blob); window.open(url,'_blank'); setTimeout(()=>URL.revokeObjectURL(url),60000); }catch(err){ fail(err);} finally{ busy(false);} });
 }
 function paintNav(){
   if(!ME) return;
@@ -2088,7 +2166,7 @@ function renderRoute(v){
     case 'all': v.innerHTML=viewAll(); wireAll(v);
       head(ME.admin||ME.seeAll?'All requests':'Requests I can see',ME.admin||ME.seeAll?'One list for every file in the system: custom chains, PO / WO flows and requisitions':'One list for every file you raised, approve, or are on'); break;
     case 'report': v.innerHTML=viewReport(); wireReport(v); head('Reports','Filter the record and download it'); break;
-    case 'facility': if(!(ME.admin||ME.owner)){ROUTE={name:'dash'};return render();} v.innerHTML=viewFacility(); wireFacility(v); head('Facility checklist','Equipment master, check-points and who ticks each one'); break;
+    case 'facility': if(!(ME.admin||ME.owner||DB.facMine===true)){ROUTE={name:'dash'};return render();} v.innerHTML=viewFacility(); wireFacility(v); head('Facility checklist','Equipment master, check-points and who ticks each one'); break;
     case 'usage': ensureUsage(); v.innerHTML=viewUsage(); wireUsage(v); break;
     case 'overview': ensureUsage(); v.innerHTML=viewOverview(); wireOverview(v); break;
     case 'assist': v.innerHTML=viewAssist(); wireAssist(v); break;
