@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v204';
+const APP_VER='v205';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -347,7 +347,7 @@ function buildFlows(freq,fsteps,factors,ffiles,faudit){
   fsteps.forEach(s=>{const f=FR[s.request_id]; if(!f) return;
     f.steps[s.pos]=FS[s.id]={id:s.id,pos:s.pos,stage:s.stage,substep:s.substep,label:s.label,actorKind:s.actor_kind,
       teamKey:s.team_key,action:s.action,needsFile:s.needs_file,needsDatetime:s.needs_datetime,fieldsSpec:s.fields_spec||[],
-      canReject:s.can_reject,rejectTo:s.reject_to,escalatable:s.escalatable,cmdDual:!!s.cmd_dual,cmdTarget:!!s.cmd_target,isDetour:!!s.is_detour,branch:s.branch||null,status:s.status,systemApproved:!!s.system_approved,actedBy:s.acted_by,actedAt:ts(s.acted_at),
+      canReject:s.can_reject,rejectTo:s.reject_to,escalatable:s.escalatable,cmdDual:!!s.cmd_dual,cmdTarget:!!s.cmd_target,isDetour:!!s.is_detour,branch:s.branch||null,status:s.status,systemApproved:!!s.system_approved,erpSetu:!!s.erp_setu,actedBy:s.acted_by,actedAt:ts(s.acted_at),
       canHold:!!s.can_hold,onHold:!!s.on_hold,holdReason:s.hold_reason||'',holdBy:s.hold_by,
       erpDone:!!s.erp_done,erpDoneBy:s.erp_done_by,erpDoneAt:ts(s.erp_done_at),
       remark:s.remark||'',datetimeVal:ts(s.datetime_val),dataVal:s.data_val,
@@ -2042,6 +2042,18 @@ function hoNishantHTML(){
   return '<div class="card" style="margin-top:14px;border-color:var(--hold)"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line)"><h3 style="margin:0">⏳ HO — pending on Nishant Bhandari</h3><span class="tag t-hold" style="margin-left:auto;align-self:center">'+rows.length+' waiting</span></div>'+
     '<div class="hint" style="padding:8px 16px 2px">On Nishant&rsquo;s desk over 2 days — a reminder only (Nishant still approves). Shown in red once over 3 days.</div>'+body+'</div>';
 }
+// 172 (Prachi #1): the caller's own HO Indent/WO steps that are SETU-approved and awaiting their ERP tick
+function erpMine(){
+  const out=[]; SETU_FLOWS().forEach(f=>{ if(f.status!=='running') return;
+    f.steps.forEach(s=>{ if(s.status==='pending'&&s.erpSetu&&(s.actors||[]).indexOf(ME.id)>-1) out.push({f,s}); }); });
+  return out;
+}
+function erpMineHTML(){
+  const L=erpMine(); if(!L.length) return '';
+  const body=L.map(x=>'<button type="button" class="filerow" data-erpgo="'+x.f.id+'" style="width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);border-radius:0;cursor:pointer;padding:10px 14px;display:flex;gap:8px"><div style="flex:1;min-width:0"><b>'+esc(flowRemark(x.f)?remarkShort(flowRemark(x.f)):(x.f.title||x.f.ref))+'</b><div class="hint">'+esc(x.f.ref)+' · '+esc(flowHeadLabelF(x.f))+' · '+esc(x.s.label)+'</div></div><div style="flex:none;align-self:center"><span class="tag t-ok">Approve in ERP</span></div></button>').join('');
+  return '<div class="card" style="margin-top:14px;border-color:var(--seal)"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line)"><h3 style="margin:0">✓ Approved in SETU — awaiting your ERP approval</h3><span class="tag t-ok" style="margin-left:auto;align-self:center">'+L.length+'</span></div>'+
+    '<div class="hint" style="padding:8px 16px 2px">You approved these in SETU. Open each one and press <b>Approve in ERP</b> to send it to the next stage.</div>'+body+'</div>';
+}
 function paintNav(){
   if(!ME) return;
   if(ROUTE.name==='garuda'){
@@ -2231,7 +2243,7 @@ function viewDash(){
   const flowFeed=[]; SETU_FLOWS().forEach(f=>f.audit.forEach(a=>flowFeed.push({ts:a.ts,actorName:a.actorName,action:a.action,detail:a.detail,ref:f.ref,flowId:f.id})));
   const feed=DB.audit.map(a=>({ts:a.ts,actorName:a.actorName,action:a.action,detail:a.detail,ref:a.ref,reqId:a.reqId}))
     .concat(flowFeed).sort((a,b)=>b.ts-a.ts).slice(0,16);
-  return warn+allotWarn+hoNishantHTML()+'<div class="grid g4">'+
+  return warn+allotWarn+erpMineHTML()+hoNishantHTML()+'<div class="grid g4">'+
     stat('Waiting on me',q.length+flowTurn,(q.length+flowTurn)?'Act to unblock the chain':'You are all clear','var(--indigo)','queue')+
     stat(DB.wtReady?'My tasks':'Tasks given to me',tk.length+wtBadge(),(tk.length+wtBadge())?(DB.wtReady?'To do, or waiting for your rating':'Close these to unblock a manager'):'No task assigned to you','var(--cyan)','tasks')+
     stat('Needs my input',st.length+flowTagged().length,(st.length+flowTagged().length)?'Someone asked or tagged you':'Nothing sent back to you','var(--hold)','stuck')+
@@ -2276,6 +2288,7 @@ function flowDashCard(){
 }
 function wireDash(v){
   $$('[data-hogo]',v).forEach(b=>b.onclick=()=>{ const m=(b.dataset.hogo||'').match(/#(\w+)\/(.+)/); if(m) go({name:m[1],id:m[2]}); });
+  $$('[data-erpgo]',v).forEach(b=>b.onclick=()=>go({name:'flowdetail',id:b.dataset.erpgo}));
   if($('#d-pin',v)) $('#d-pin',v).onclick=pinDialog;
   if($('#d-allot',v)) $('#d-allot',v).onclick=()=>go({name:'allotok'});
   if($('#d-all',v)) $('#d-all',v).onclick=()=>go({name:'all'});
@@ -8087,6 +8100,13 @@ function flowSidePanelOne(f){
         '<div class="grid" style="gap:9px;margin-top:14px"><button class="btn primary" data-fact="'+s.id+'">＋ Add a PO / WO</button><button class="btn bad" id="fl-postop">Stop PO upload</button></div>'+
         '<p class="hint" style="margin-top:12px">'+(n?n+' added so far. ':'')+'Press <b>Stop PO upload</b> only when there are no more: after that nothing can be added to this indent.</p></div>'; }
     const approving=(s.action==='approve'||s.action==='confirm');
+    if(s.erpSetu){   // 172 (Prachi #1): already approved in SETU — only the ERP tick remains
+      return '<div class="card pad" style="border-color:var(--seal)"><h3>'+esc(s.label)+'</h3><p class="hint" style="margin-top:4px">'+esc(f.ref)+' · '+esc(flowHeadLabelF(f))+' · '+esc(f.division)+'</p>'+
+        '<div class="banner" style="margin-top:10px"><div><b>✓ Approved in SETU.</b> Approve this in ERP, then confirm here to send it to the next stage.</div></div>'+
+        '<div class="grid" style="gap:9px;margin-top:14px"><button class="btn primary" style="background:var(--seal);border-color:var(--seal)" data-ferp="'+s.id+'">Approve in ERP → send on</button>'+
+        (s.canReject?'<button class="btn bad" data-freject="'+s.id+'">Reject and close</button>':'')+'</div>'+
+        '<p class="hint" style="margin-top:12px">No PIN needed here — you already signed with your PIN at the SETU approval.</p></div>';
+    }
     let body='<div class="card pad"><h3>'+esc(s.label)+'</h3><p class="hint" style="margin-top:4px">'+esc(f.ref)+' · '+esc(flowHeadLabelF(f))+' · '+esc(f.division)+'</p>';
     if(s.infoReplies&&s.infoReplies.length) body+=s.infoReplies.map(e=>'<div class="banner" style="margin-top:8px"><div class="hint"><b>'+esc(e.name||user(e.user_id).name)+'</b> replied: '+esc(e.text)+'</div></div>').join('');
     else if(s.infoReply) body+='<div class="banner" style="margin-top:8px"><div class="hint">Replied: '+esc(s.infoReply)+'</div></div>';
@@ -8152,6 +8172,8 @@ function wireFlowDetail(v){
   $$('[data-ffile]',v).forEach(b=>b.onclick=()=>{ const id=b.dataset.ffile;
     let rec=null; DB.flows.forEach(f=>f.steps.forEach(s=>s.files.forEach(fl=>{if(fl.id===id)rec=fl}))); if(rec) openViewer(rec); });
   $$('[data-freject]',v).forEach(b=>b.onclick=()=>flowReject(b.dataset.freject));
+  $$('[data-ferp]',v).forEach(b=>b.onclick=()=>{ const id=b.dataset.ferp; flowCall._pin='erp';   // 172: ERP tick — server skips the PIN
+    flowCall(id,'approve','Approved in ERP',null,null,null,'Approved in ERP — sent on.'); });
   $$('[data-pogo]',v).forEach(b=>b.onclick=()=>go({name:'flowdetail',id:b.dataset.pogo}));
   if($('#fl-postop',v)) $('#fl-postop',v).onclick=()=>{ const fid=ROUTE.id, n=((cngKids[fid]||{}).rows||[]).length;
     modal({title:'Stop PO upload?',body:'<p style="margin-top:0"><b>'+(n?n+' PO / WO '+(n===1?'has':'have')+' been added':'No PO / WO has been added')+'</b> to this indent.</p><p class="hint">After this, no more PO / WO can be added to it. The ones already added carry on through their approvals and GRN. Only the super admin can open the upload again.</p>',
