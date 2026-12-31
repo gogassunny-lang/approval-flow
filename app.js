@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v203';
+const APP_VER='v204';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -2026,6 +2026,22 @@ function wireFacility(v){
   $$('[data-facundo]',v).forEach(b=>b.onclick=()=>{ const id=b.dataset.facundo; busy(true); (async()=>{ try{ await rpc('fac_check_undo',{p_equipment:id}); await loadFacility(true); render(); toast('Undone.','ok'); }catch(e){ fail(e);} finally{ busy(false);} })(); });
   $$('[data-facfile]',v).forEach(a=>a.onclick=async e2=>{ e2.preventDefault(); busy(true); try{ const blob=await fetchFile({path:a.dataset.facfile}); const url=URL.createObjectURL(blob); window.open(url,'_blank'); setTimeout(()=>URL.revokeObjectURL(url),60000); }catch(err){ fail(err);} finally{ busy(false);} });
 }
+// 171: HO — Nishant's pending items escalated to Prachi (reminder on her dashboard; red after 3 days)
+let hoNishantLoaded=false, hoNishantBusy=false;
+function loadHoNishant(){
+  if(hoNishantLoaded||hoNishantBusy||!ME) return;
+  hoNishantBusy=true;
+  SB.rpc('ho_on_nishant').then(r=>{ hoNishantBusy=false; hoNishantLoaded=true; DB.hoNishant=(r&&!r.error&&Array.isArray(r.data))?r.data:[];
+    if(DB.hoNishant.length){ try{ SB.rpc('ho_escalate_prachi'); }catch(_){} }   // notify Prachi (idempotent, once a day)
+    if((ROUTE.name==='dash')&&!$('.veil')&&!typingInView()) render();
+  }, ()=>{ hoNishantBusy=false; hoNishantLoaded=true; DB.hoNishant=[]; });
+}
+function hoNishantHTML(){
+  const rows=(DB.hoNishant||[]).slice().sort((a,b)=>(b.days||0)-(a.days||0)); if(!rows.length) return '';
+  const body=rows.map(r=>'<button type="button" class="filerow" data-hogo="'+esc(r.route||'')+'" style="width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);border-radius:0;cursor:pointer;padding:10px 14px;display:flex;gap:8px;align-items:flex-start"><div style="flex:1;min-width:0"><b'+(r.days>=3?' style="color:var(--stop)"':'')+'>'+esc(r.title||r.ref)+'</b><div class="hint">'+esc(r.ref)+' · '+esc(r.kind==='req'?'Requisition':'Indent / Work order')+'</div></div><div style="flex:none;text-align:right"><span class="tag '+(r.days>=3?'t-stop':'t-hold')+'">'+(r.days||0)+' day'+(r.days===1?'':'s')+'</span></div></button>').join('');
+  return '<div class="card" style="margin-top:14px;border-color:var(--hold)"><div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line)"><h3 style="margin:0">⏳ HO — pending on Nishant Bhandari</h3><span class="tag t-hold" style="margin-left:auto;align-self:center">'+rows.length+' waiting</span></div>'+
+    '<div class="hint" style="padding:8px 16px 2px">On Nishant&rsquo;s desk over 2 days — a reminder only (Nishant still approves). Shown in red once over 3 days.</div>'+body+'</div>';
+}
 function paintNav(){
   if(!ME) return;
   if(ROUTE.name==='garuda'){
@@ -2197,6 +2213,7 @@ function tagFor(r){
 }
 function viewDash(){
   head('Dashboard','Good to see you, '+ME.name.split(' ')[0]);
+  loadHoNishant();   // 171: HO items pending on Nishant -> Prachi's reminder (loads once; empty for everyone else)
   const all=visible(), mine=all.filter(r=>r.requesterId===ME.id), q=myQueue(), st=myStuck(), tk=myTasks();
   const open=all.filter(r=>r.status==='In Progress'||r.status==='Info Requested');
   const counts={'In Progress':all.filter(r=>r.status==='In Progress').length,'Info Requested':all.filter(r=>r.status==='Info Requested').length,
@@ -2214,7 +2231,7 @@ function viewDash(){
   const flowFeed=[]; SETU_FLOWS().forEach(f=>f.audit.forEach(a=>flowFeed.push({ts:a.ts,actorName:a.actorName,action:a.action,detail:a.detail,ref:f.ref,flowId:f.id})));
   const feed=DB.audit.map(a=>({ts:a.ts,actorName:a.actorName,action:a.action,detail:a.detail,ref:a.ref,reqId:a.reqId}))
     .concat(flowFeed).sort((a,b)=>b.ts-a.ts).slice(0,16);
-  return warn+allotWarn+'<div class="grid g4">'+
+  return warn+allotWarn+hoNishantHTML()+'<div class="grid g4">'+
     stat('Waiting on me',q.length+flowTurn,(q.length+flowTurn)?'Act to unblock the chain':'You are all clear','var(--indigo)','queue')+
     stat(DB.wtReady?'My tasks':'Tasks given to me',tk.length+wtBadge(),(tk.length+wtBadge())?(DB.wtReady?'To do, or waiting for your rating':'Close these to unblock a manager'):'No task assigned to you','var(--cyan)','tasks')+
     stat('Needs my input',st.length+flowTagged().length,(st.length+flowTagged().length)?'Someone asked or tagged you':'Nothing sent back to you','var(--hold)','stuck')+
@@ -2258,6 +2275,7 @@ function flowDashCard(){
     :'<div class="empty" style="padding:22px 16px"><h3>No active flows</h3><p class="hint">'+esc((flowDeptLbl?flowDeptLbl+' ':'')+'indents and work orders appear here as they are raised.')+'</p></div>')+'</div>';
 }
 function wireDash(v){
+  $$('[data-hogo]',v).forEach(b=>b.onclick=()=>{ const m=(b.dataset.hogo||'').match(/#(\w+)\/(.+)/); if(m) go({name:m[1],id:m[2]}); });
   if($('#d-pin',v)) $('#d-pin',v).onclick=pinDialog;
   if($('#d-allot',v)) $('#d-allot',v).onclick=()=>go({name:'allotok'});
   if($('#d-all',v)) $('#d-all',v).onclick=()=>go({name:'all'});
