@@ -81,7 +81,7 @@ function modal({title,body,footer,cls,onOpen,sticky}){
 }
 /* every failed call surfaces its reason; the database writes them to be read */
 // v136: the version on screen (sidebar footer) — bump with SHELL in sw.js on every release
-const APP_VER='v205';
+const APP_VER='v206';
 const fail=e=>{const m=(e&&(e.message||e.error_description||e.hint))||'Something went wrong.'; let t=m.replace(/^.*?: /,'');
   if(t.replace(/["'\s]/g,'').length<4) t=m;   // a stripped message too short to mean anything (e.g. "c") → show it whole
   toast(t,'bad');console.error(e)};
@@ -351,7 +351,7 @@ function buildFlows(freq,fsteps,factors,ffiles,faudit){
       canHold:!!s.can_hold,onHold:!!s.on_hold,holdReason:s.hold_reason||'',holdBy:s.hold_by,
       erpDone:!!s.erp_done,erpDoneBy:s.erp_done_by,erpDoneAt:ts(s.erp_done_at),
       remark:s.remark||'',datetimeVal:ts(s.datetime_val),dataVal:s.data_val,
-      infoRequested:!!s.info_requested,infoText:s.info_text||'',infoBy:s.info_by,infoTo:s.info_to,infoTos:s.info_tos||[],infoReplies:s.info_replies||[],infoAt:ts(s.info_at),infoReply:s.info_reply||'',infoReplyAt:ts(s.info_reply_at),
+      infoRequested:!!s.info_requested,infoText:s.info_text||'',infoBy:s.info_by,infoTo:s.info_to,infoTos:s.info_tos||[],infoReplies:s.info_replies||[],infoAt:ts(s.info_at),infoReply:s.info_reply||'',infoReplyAt:ts(s.info_reply_at),isCondition:!!s.info_is_condition,
       actors:[],files:[]}});
   factors.forEach(a=>{const s=FS[a.step_id]; if(s) s.actors.push(a.user_id)});
   ffiles.forEach(f=>{const s=FS[f.step_id]; const rec={id:f.id,name:f.name,path:f.path,size:Number(f.size)||0,by:f.uploaded_by,station:f.station||'',photoDate:f.photo_date||'',_tbl:'flow',reqId:f.request_id};
@@ -8069,9 +8069,9 @@ function flowSidePanelOne(f){
   const prevReplies=(s.infoReplies||[]);
   if(amRecipient){
     const asReq = !tg.length && isReq;
-    return '<div class="card pad tagme-panel"><h3>'+(tg.length?'You were tagged to check':'The approver needs more')+'</h3>'+
-      '<p class="hint" style="margin-top:6px">'+(s.infoBy?esc(user(s.infoBy).name):'An approver')+' asked on <b>'+esc(s.label)+'</b>:</p>'+
-      '<div class="banner hold" style="margin-top:8px"><div>'+esc(s.infoText)+'</div></div>'+
+    return '<div class="card pad tagme-panel"><h3>'+(s.isCondition?'A condition to clarify':(tg.length?'You were tagged to check':'The approver needs more'))+'</h3>'+
+      '<p class="hint" style="margin-top:6px">'+(s.infoBy?esc(user(s.infoBy).name):'An approver')+(s.isCondition?' approved <b>'+esc(s.label)+'</b> with this condition — the file is held until it is answered:':' asked on <b>'+esc(s.label)+'</b>:')+'</p>'+
+      '<div class="banner hold" style="margin-top:8px"><div>'+(s.isCondition?'<b>Condition:</b> ':'')+esc(s.infoText)+'</div></div>'+
       (tg.length>1?'<div style="margin-top:10px">'+flowTagChain(s)+'</div>':'')+
       (prevReplies.length?'<div style="margin-top:10px"><div class="hint" style="font-weight:600">Replied before you</div>'+prevReplies.map(e=>'<div class="banner" style="margin-top:6px"><div class="hint"><b>'+esc(e.name||user(e.user_id).name)+'</b>'+(e.at?' · '+esc(fmtDT(ts(e.at))):'')+': '+esc(e.text)+'</div></div>').join('')+'</div>':'')+
       '<div style="margin-top:12px"><label for="fr-text">Your response</label><textarea id="fr-text" placeholder="Answer, or note what you changed"></textarea></div>'+
@@ -8089,7 +8089,7 @@ function flowSidePanelOne(f){
   }
   if(mine){
     if(s.infoRequested){ const who=tg.length?user(active||tg[0]).name:'the requester', tot=tg.length;
-      let w='<div class="card pad"><h3>Waiting on '+esc(who)+'</h3><p class="hint" style="margin-top:6px">You asked: <b>'+esc(s.infoText)+'</b>. '+
+      let w='<div class="card pad"'+(s.isCondition?' style="border-color:var(--hold)"':'')+'><h3>'+(s.isCondition?'Held on your condition — waiting on '+esc(who):'Waiting on '+esc(who))+'</h3><p class="hint" style="margin-top:6px">'+(s.isCondition?'Your condition: <b>'+esc(s.infoText)+'</b>. The file will not move on until it is answered. ':'You asked: <b>'+esc(s.infoText)+'</b>. ')+
         (tot>1?'It goes to each person in turn, then comes back to you.':'It comes back to you once they respond.')+' It is off your “Waiting on me” until then.</p>';
       if(tot>1) w+='<div style="margin-top:10px">'+flowTagChain(s)+'</div>';
       if((s.infoReplies||[]).length) w+=s.infoReplies.map(e=>'<div class="banner" style="margin-top:8px"><div class="hint"><b>'+esc(e.name||user(e.user_id).name)+'</b>'+(e.at?' · '+esc(fmtDT(ts(e.at))):'')+': '+esc(e.text)+'</div></div>').join('');
@@ -8264,7 +8264,22 @@ function flowAttachDialog(stepId){
 }
 /* Approve with a condition — a normal approve whose condition rides in data_val */
 function flowCondDialog(stepId){
-  const x=flowFindStep(stepId); if(!x) return; const s=x.s; const local={files:[]}; let dt=''; const state={text:'',tagIds:[]};
+  const x=flowFindStep(stepId); if(!x) return; const s=x.s, f=x.f; const hoHold=(f.department==='HO');   // 173 (Prachi #2): in HO a condition HOLDS the file until it is clarified
+  if(hoHold){
+    const state={text:'',tagIds:[]};
+    modal({title:'Approve with a condition',
+      body:'<p style="margin-top:0">The file will <b>not move on</b> until the condition is answered. Write what must be clarified and type <b>@</b> to tag the person who should answer it — it goes to them and comes back to you to approve once they reply. Leave it untagged to send it to the requester.</p>'+
+        '<div style="margin-top:8px"><label for="fcnd">The condition <span class="hint">type @ to tag who must clarify it</span></label>'+
+        '<div style="position:relative"><textarea id="fcnd" placeholder="e.g. @Jai Singhal release only after the revised quote is attached"></textarea><div id="fcnd-sug" style="position:absolute;z-index:6;left:0;right:0;display:none"></div></div>'+
+        '<div id="fcnd-tags" class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px"></div></div>'+
+        '<div id="fcnd-err" style="color:var(--stop);font-size:13px;margin-top:8px"></div>',
+      footer:'<button class="btn" data-x>Cancel</button><button class="btn hold" id="fcnd-go">Hold on this condition</button>',
+      onOpen:(mv,cl)=>{ wireMention(mv,'#fcnd','#fcnd-sug','#fcnd-tags',state,{ordered:true});
+        $('#fcnd-go',mv).onclick=()=>{ const cond=(state.text||$('#fcnd',mv).value).trim(); if(cond.length<3) return $('#fcnd-err',mv).textContent='Write the condition.';
+          cl(); flowPinThen(()=>flowCondCall(stepId,cond,hierOrder(state.tagIds))); }; }});
+    return;
+  }
+  const local={files:[]}; let dt=''; const state={text:'',tagIds:[]};
   modal({title:'Approve with a condition',
     body:'<p style="margin-top:0">Approve <b>'+esc(s.label)+'</b> with a condition the people after you will see. Type <b>@</b> to tag a person in it.</p>'+
       '<div style="margin-top:8px"><label for="fcnd">Condition <span class="hint">type @ to tag</span></label>'+
@@ -8281,6 +8296,12 @@ function flowCondDialog(stepId){
         const files=filesPayload(local.files); cl();
         flowPinThen(()=>flowCall(stepId,'act','Condition: '+cond, files.length?files:null, dt?new Date(dt).toISOString():null, {condition:cond}, 'Approved with a condition.')); }; }});
 }
+// 173: HO conditional approval — hold the file and route the condition (reuses flow_ask)
+async function flowCondCall(stepId,cond,toIds){ busy(true);
+  const tos=(toIds&&toIds.length)?toIds:null;
+  try{ await rpc('flow_ask',{p_step:stepId,p_remark:cond,p_pin:flowCall._pin,p_tos:tos,p_condition:true}); await load(['flows','notif'],flowIdsOfStep(stepId));
+    toast(tos?('Held on your condition — sent to '+tos.map(id=>user(id).name).join(', ')+' to clarify.'):'Held on your condition — sent to the requester to clarify.','ok'); render(); }
+  catch(e){ fail(e); } finally{ busy(false); } }
 /* Ask the requester for more — soft send-back, nothing downstream resets */
 /* Several tagged people travel in REPORTING ORDER: whoever reports (directly or
    indirectly) to another tagged person goes first; unrelated people keep the order
